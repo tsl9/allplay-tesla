@@ -1,6 +1,6 @@
-// The 200.11 rear stack decides which class of devices can initiate a
-// connection. Use its normal incoming-phone mode while AllPlay is enabled.
-// Never change Device1.Blocked or write a controller address list ourselves.
+// The rear and direct UART front stacks manage which device classes may
+// initiate a connection. Request the stock phone mode only for the selected
+// controller. Never write Device1.Blocked or edit a pairing database.
 #include "rootd_pairing.h"
 #include "rootd_devices.h"
 
@@ -10,9 +10,7 @@
 #include <string.h>
 #include <time.h>
 
-#define REAR "com.tesla.BluetoothStackRear"
 #define STACK "com.tesla.BluetoothStack"
-#define REAR_PATH "/BluetoothStackRear"
 #define DEVICE "org.bluez.Device1"
 #define OBJECTS "org.freedesktop.DBus.ObjectManager"
 #define LOG_PREFIX "allplay-rootd: "
@@ -21,10 +19,11 @@
 // adapter query so a stale shutdown never changes a replacement service.
 static DBusConnection *bus;
 static AllplayAdapter selected;
-static char rear[DBUS_MAXIMUM_NAME_LENGTH + 1];
+static const char *stack_name, *stack_path;
+static char stack_owner[DBUS_MAXIMUM_NAME_LENGTH + 1];
 // An earlier successful request still needs cleanup if a refresh is denied.
 static bool requested;
-static enum { REAR_PENDING, REAR_READY, REAR_DENIED } rear_state;
+static enum { MODE_PENDING, MODE_READY, MODE_DENIED } mode_state;
 static atomic_bool resume_requested;
 static time_t retry_at;
 static unsigned retries;
@@ -78,20 +77,20 @@ static void incoming(bool enabled) {
     // Recheck the selected address before every write, including cleanup.
     char local[18], remote[18];
     if (!read_address(selected.owner, selected.path, "org.bluez.Adapter1", "Address", local) ||
-        !read_address(rear, REAR_PATH, STACK, "adapterAddress", remote)) {
-        rear_state = REAR_PENDING;
-        fputs(LOG_PREFIX "rear stack address unavailable, waiting for device discovery\n", stderr);
+        !read_address(stack_owner, stack_path, STACK, "adapterAddress", remote)) {
+        mode_state = MODE_PENDING;
+        fputs(LOG_PREFIX "native stack address unavailable, waiting for device discovery\n", stderr);
         return;
     }
     if (strcmp(local, selected.address) || strcmp(remote, selected.address)) {
         requested = false;
-        rear_state = REAR_READY;
-        fputs(LOG_PREFIX "rear adapter mismatch, leaving it unchanged\n", stderr);
+        mode_state = MODE_READY;
+        fputs(LOG_PREFIX "native adapter mismatch, leaving it unchanged\n", stderr);
         return;
     }
     const char *type = "phone";
     dbus_bool_t on = enabled;
-    DBusMessage *m = dbus_message_new_method_call(rear, REAR_PATH, STACK, "setIncomingConnectionMode");
+    DBusMessage *m = dbus_message_new_method_call(stack_owner, stack_path, STACK, "setIncomingConnectionMode");
     if (!m) return;
     if (!dbus_message_append_args(m, DBUS_TYPE_STRING, &type, DBUS_TYPE_BOOLEAN, &on,
                                   DBUS_TYPE_INVALID)) {
@@ -103,7 +102,7 @@ static void incoming(bool enabled) {
     if (!reply) {
         if (enabled && denied) {
             // Respect this owner's refusal across discovery and radio wakeups.
-            rear_state = REAR_DENIED;
+            mode_state = MODE_DENIED;
             retry_at = 0;
         }
         return;
@@ -112,14 +111,14 @@ static void incoming(bool enabled) {
     dbus_message_unref(reply);
     if (ok) {
         requested = enabled;
-        rear_state = REAR_READY;
-        fprintf(stderr, LOG_PREFIX "hci%u rear incoming phone mode %s\n",
-                selected.index, enabled ? "on" : "off");
+        mode_state = MODE_READY;
+        fprintf(stderr, LOG_PREFIX "hci%u %s incoming phone mode %s\n",
+                selected.index, selected.role == ADAPTER_FRONT ? "front" : "rear", enabled ? "on" : "off");
     }
 }
 
-static void attach_rear(void) {
-    const char *name = REAR, *id = NULL;
+static void attach_stack(void) {
+    const char *name = stack_name, *id = NULL;
     DBusMessage *m = dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS,
                                                   DBUS_INTERFACE_DBUS, "GetNameOwner");
     if (!m) return;
@@ -129,17 +128,17 @@ static void attach_rear(void) {
     }
     DBusMessage *reply = query(m, NULL);
     if (!reply) {
-        fputs(LOG_PREFIX "rear stack absent, using BlueZ pairing only\n", stderr);
+        fputs(LOG_PREFIX "native stack unavailable, waiting for service\n", stderr);
         return;
     }
     if (dbus_message_get_args(reply, NULL, DBUS_TYPE_STRING, &id, DBUS_TYPE_INVALID) &&
-        id[0] == ':' && strlen(id) < sizeof rear) {
-        if (strcmp(id, rear)) {
+        id[0] == ':' && strlen(id) < sizeof stack_owner) {
+        if (strcmp(id, stack_owner)) {
             requested = false;
-            rear_state = REAR_PENDING;
-            strcpy(rear, id);
+            mode_state = MODE_PENDING;
+            strcpy(stack_owner, id);
         }
-        if (rear_state == REAR_PENDING) incoming(true);
+        if (mode_state == MODE_PENDING) incoming(true);
     }
     dbus_message_unref(reply);
 }
@@ -148,21 +147,21 @@ void rootd_pairing_resume(void) {
     atomic_store(&resume_requested, true);
 }
 
-// The rear service can retain its bus name while its controller resets.
-// Revalidate both addresses before requesting phone mode. The rear adapter
+// The native service can retain its bus name while its controller resets.
+// Revalidate both addresses before requesting phone mode. The adapter
 // sometimes appears several seconds after BlueZ publishes the controller.
 void rootd_pairing_tick(void) {
     bool resume = atomic_exchange(&resume_requested, false);
-    if (!bus || rear_state == REAR_DENIED || (!resume && !retry_at)) return;
+    if (!bus || mode_state == MODE_DENIED || (!resume && !retry_at)) return;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (resume) {
         retries = 0;
-        rear_state = REAR_PENDING;
+        mode_state = MODE_PENDING;
     } else if (now.tv_sec < retry_at) return;
     retry_at = 0;
-    if (rear_state == REAR_PENDING) attach_rear();
-    if (rear_state == REAR_PENDING && retries < 5)
+    if (mode_state == MODE_PENDING) attach_stack();
+    if (mode_state == MODE_PENDING && retries < 5)
         retry_at = now.tv_sec + (2u << retries++);
 }
 
@@ -217,7 +216,7 @@ static void device_event(const char *path, DBusMessageIter *props, bool added) {
     }
     if (phone && c->allowed && !c->handled) {
         c->handled = true;
-        if (rear[0] && (rear_state == REAR_PENDING || (requested && rear_state == REAR_READY)))
+        if (stack_owner[0] && (mode_state == MODE_PENDING || (requested && mode_state == MODE_READY)))
             incoming(true);
     }
 }
@@ -228,13 +227,13 @@ void rootd_pairing_event(DBusMessage *m) {
         dbus_message_has_sender(m, DBUS_SERVICE_DBUS)) {
         const char *name, *old, *next;
         if (dbus_message_get_args(m, NULL, DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &old,
-                                  DBUS_TYPE_STRING, &next, DBUS_TYPE_INVALID) && !strcmp(name, REAR)) {
-            if (!strcmp(old, rear)) {
-                rear[0] = 0;
+                                  DBUS_TYPE_STRING, &next, DBUS_TYPE_INVALID) && !strcmp(name, stack_name)) {
+            if (!strcmp(old, stack_owner)) {
+                stack_owner[0] = 0;
                 requested = false;
-                rear_state = REAR_PENDING;
+                mode_state = MODE_PENDING;
             }
-            if (*next && strcmp(next, rear)) attach_rear();
+            if (*next && strcmp(next, stack_owner)) attach_stack();
         }
         return;
     }
@@ -284,21 +283,28 @@ void rootd_pairing_event(DBusMessage *m) {
 void rootd_pairing_start(DBusConnection *connection, const char *owner, const AllplayAdapter *adapter) {
     if (bus || !connection || !owner || *owner != ':' || strlen(owner) >= sizeof selected.owner || !adapter ||
         (adapter->owner[0] && strcmp(adapter->owner, owner))) return;
-    // The reconnect dispatcher also needs Device1 changes on non-rear radios.
+    // The reconnect dispatcher also needs Device1 changes on other radios.
     char match[256];
     snprintf(match, sizeof match, "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',"
              "member='PropertiesChanged',path_namespace='%s',arg0='" DEVICE "'", adapter->path);
     dbus_bus_add_match(connection, match, NULL);
-    if (adapter->role != ADAPTER_REAR) return;
+    if (allplay_native_pairing(adapter)) {
+        stack_name = STACK;
+        stack_path = "/BluetoothStack";
+    } else if (adapter->role == ADAPTER_REAR) {
+        stack_name = STACK "Rear";
+        stack_path = "/BluetoothStackRear";
+    } else return;
     bus = connection;
     selected = *adapter;
     strcpy(selected.owner, owner);
     // These matches live only as long as the private profile connection.
-    dbus_bus_add_match(bus, "type='signal',sender='org.freedesktop.DBus',"
+    snprintf(match, sizeof match, "type='signal',sender='org.freedesktop.DBus',"
                        "interface='org.freedesktop.DBus',member='NameOwnerChanged',"
-                       "arg0='" REAR "'", NULL);
+                       "arg0='%s'", stack_name);
+    dbus_bus_add_match(bus, match, NULL);
     dbus_bus_add_match(bus, "type='signal',sender='org.bluez',interface='" OBJECTS "'", NULL);
-    attach_rear();
+    attach_stack();
 }
 
 void rootd_pairing_invalidate(void) {
@@ -309,11 +315,12 @@ void rootd_pairing_invalidate(void) {
 void rootd_pairing_stop(void) {
     atomic_store(&resume_requested, false);
     retry_at = 0;
-    if (bus && requested && rear[0] && dbus_connection_get_is_connected(bus)) incoming(false);
+    if (bus && requested && stack_owner[0] && dbus_connection_get_is_connected(bus)) incoming(false);
     bus = NULL;
     requested = false;
-    rear_state = REAR_PENDING;
-    rear[0] = 0;
+    mode_state = MODE_PENDING;
+    stack_owner[0] = 0;
+    stack_name = stack_path = NULL;
     memset(&selected, 0, sizeof selected);
     cursor = 0;
     memset(candidates, 0, sizeof candidates);

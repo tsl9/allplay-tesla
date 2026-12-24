@@ -53,3 +53,8 @@ int route_exec(const char *const args[], char *output, size_t cap) {
     const char *argv[MAX_ARGS] = {"/sbin/ip", "-4"};
     return execute(argv, 2, args, output, cap);
 }
+
+int wifi_exec(const char *const args[], char *output, size_t cap) {
+    const char *argv[MAX_ARGS] = {"/usr/bin/timeout", "4", "/usr/sbin/iw"};
+    return execute(argv, 3, args, output, cap);
+}

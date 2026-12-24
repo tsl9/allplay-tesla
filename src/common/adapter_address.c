@@ -33,6 +33,7 @@ invalid:
 
 bool allplay_same_adapter(const AllplayAdapter *a, const AllplayAdapter *b) {
     return a && b && a->index == b->index && a->role == b->role &&
+           a->native_bcm == b->native_bcm && a->direct_qca == b->direct_qca &&
            !strcmp(a->path, b->path) && !strcmp(a->address, b->address) &&
            !strcmp(a->owner, b->owner);
 }

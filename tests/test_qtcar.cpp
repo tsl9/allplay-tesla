@@ -183,6 +183,8 @@ public:
                 text.push_back(new(storage) StringDataValue(id, force_int(1), false));
             else if (!std::strcmp(key, "GUI_allReady"))
                 flags.push_back(new(storage) BoolDataValue(id, force_int(1), false, true));
+            else if (!std::strcmp(key, allplay::UpdatePromptSuppression::key))
+                flags.push_back(new(storage) BoolDataValue(id, force_int(1), false, false));
             else
                 flags.push_back(new(storage) BoolDataValue(id, force_int(1), false));
         }
@@ -215,6 +217,25 @@ static void exercise(Window source, const QString &scenario) {
         count->~IntDataValue();
         speed->~RealDataValue();
         night->~BoolDataValue();
+    }
+    // Use the host's actual reminder flag with no updater or vehicle.
+    // A second view must not undo the suppression it found on entry.
+    {
+        using allplay::UpdatePromptSuppression;
+        auto suppressed = [] {
+            const auto value = allplay::readQtCarValue(UpdatePromptSuppression::key);
+            require(value.userType() == qMetaTypeId<bool>(), "update reminder flag");
+            return value.toBool();
+        };
+        UpdatePromptSuppression first, second;
+        require(!suppressed(), "initial update reminder");
+        first.sync(true);
+        require(suppressed(), "suppress update reminder");
+        second.sync(true);
+        second.sync(false);
+        require(suppressed(), "preserve existing suppression");
+        first.sync(false);
+        require(!suppressed(), "restore update reminder");
     }
     // No live samples. The typed reader must recognize each host enum
     // and preserve the initial invalid state instead of inventing a level.

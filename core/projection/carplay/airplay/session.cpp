@@ -164,7 +164,8 @@ RtspResponse Session::handleInfo()
 {
     RtspResponse r = RtspResponse::ok();
     r.setHeader("Content-Type", "application/x-apple-binary-plist");
-    const auto offer = park_.info(*info_);
+    // Some phones end projection at RECORD if /info adds unnegotiated video capabilities.
+    const auto offer = advertiseParkVideo_ ? park_.info(*info_) : VideoPlaybackOffer{};
     const bool hevc = screenHevc_.value_or(video_ &&
         video_->hevcStatus() == core::IVideoOutput::HevcStatus::Available);
     r.body = buildInfoPlist(*info_, offer, hevc);
@@ -488,8 +489,8 @@ RtspResponse Session::handleSetup(const RtspRequest& req)
                   video_->hevcStatus() == core::IVideoOutput::HevcStatus::Available;
     if (*screenHevc_) enabled.push_back(bplist::str("hevc"));
     LOG_INFO("Screen HEVC offered=%d enabled=%d", int(phoneHevc), int(*screenHevc_));
-    if (!shared_.empty() && park_.begin(features, eventChannel_.get(), req.verifiedPeer))
-        enabled.push_back(bplist::str("videoPlayback"));
+    advertiseParkVideo_ = !shared_.empty() && park_.begin(features, eventChannel_.get(), req.verifiedPeer);
+    if (advertiseParkVideo_) enabled.push_back(bplist::str("videoPlayback"));
     phoneSupportsViewAreas_ = offered("viewAreas");
     if ((locationFix_ || vehicleStatus_) && req.verifiedPeer.valid && mfi_ && eventChannel_) {
         // Older phones can initiate iAP over /command without a features
@@ -764,6 +765,7 @@ void Session::markDisconnected()
 {
     sessionActive_ = false;
     screenHevc_.reset();
+    advertiseParkVideo_ = true;
     {
         std::lock_guard<std::mutex> guard(peerMutex_);
         pairedPhone_ = {};

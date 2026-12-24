@@ -349,7 +349,7 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     assert not select.select([daemon], [], [], 0)[0]
     print("OK: paired devices, names, status, hotplug, pagination, connect and confirmed removal")
 
-    # Searching requires an idle rear controller, but not hotspot or reconnect readiness.
+    # Searching requires an idle, identified controller, but not hotspot or reconnect readiness.
     def pair_color():
         return color(pair_x - 80, devices_y)  # Inside the button, clear of the label.
 
@@ -362,10 +362,23 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     pairing = Path(tmp, "pairing")
     found = [(first, 0, "Alice"), (second, 0, "Bob"), (third, blocked, "Chris"), (last, 0, "Alice")]
     snapshot("pairing", adapter, found)
-    publish_switches("1 0 0", "12 1 2")
+    publish_switches("1 0 0", "12 0 2")
     wait_for(lambda: color(1030, 364) == 0xC7C9CD)
     assert pair_color() == 0xF4F5F6 and color(940, first_y) == 0xFFFFFF
-    click(pair_x, devices_y)  # Front controller.
+    click(pair_x, devices_y)  # An unknown controller role remains ineligible.
+    pairing.unlink()
+    publish(False)
+    publish_switches("1 0 0", "12 1 2")
+    discover()  # Front controller, hotspot off.
+    snapshot("pairing", adapter, found)
+    wait_for(lambda: color(940, second_y) == 0xE5F5EB)
+    click(1000, second_y)
+    assert daemon.recv(128) == f"pair {adapter} {second}\n".encode()
+    wait_for(lambda: color(940, second_y) == 0xEDEEF0)
+    pairing.unlink()
+    wait_for(lambda: pair_color() == 0x117440)
+
+    snapshot("pairing", adapter, found)
     rows.append((first, iap | active, "Alice"))
     publish(False)
     publish_switches("1 0 0", "12 2 2", va_block=1)
@@ -436,7 +449,7 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     assert daemon.recv(128) == b"bluetooth off\n"
     publish_switches("0 0 0", "12 2 2")
     wait_for(lambda: pair_color() == 0xF4F5F6 and color(940, first_y) == 0xFFFFFF)
-    print("OK: rear Bluetooth search, explicit pairing, stale taps, return and controller changes")
+    print("OK: front and rear Bluetooth search and pairing, unknown role, stale taps and controller changes")
 
 
 def check_wireless_labels(pixmap, bluetooth, hotspot, publish, switches, on, off, hotspot_path,

@@ -28,22 +28,24 @@ void property(DBusMessageIter &it, const char *name, const char *type, const voi
 }
 
 struct PairingTest : Bluez {
-    DBusConnection *client = connectBus(), *rear = nullptr;
-    const char *rearAddress = address, *bluezAddress = address;
+    DBusConnection *client = connectBus(), *native = nullptr;
+    bool front = false;
+    const char *nativeAddress = address, *bluezAddress = address;
     const char *incomingError = nullptr;
     std::string changes;
     unsigned additions = 0, addressReads = 0;
 
     ~PairingTest() {
-        if (rear) closeBus(rear);
+        if (native) closeBus(native);
         closeBus(client);
     }
 
-    void installRear(const char *mac = address) {
-        CHECK(!rear);
-        rearAddress = mac;
-        rear = connectBus();
-        CHECK(dbus_bus_request_name(rear, rearName, DBUS_NAME_FLAG_DO_NOT_QUEUE, nullptr) ==
+    void installStack(const char *mac = address, bool isFront = false) {
+        front = isFront;
+        CHECK(!native);
+        nativeAddress = mac;
+        native = connectBus();
+        CHECK(dbus_bus_request_name(native, front ? stack : rearName, DBUS_NAME_FLAG_DO_NOT_QUEUE, nullptr) ==
               DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER);
     }
 
@@ -53,8 +55,11 @@ struct PairingTest : Bluez {
             return;
         }
         if (owner.empty()) CHECK(dbus_message_has_sender(m, dbus_bus_get_unique_name(client)));
-        else CHECK(isDefault && registered && profiles.size() == 3 && dbus_message_has_sender(m, owner.c_str()));
-        CHECK(dbus_message_has_path(m, service == rear ? rearPath : testAdapter.path));
+        else {
+            CHECK(isDefault == !front && registered == !front);
+            CHECK(profiles.size() == 3 && dbus_message_has_sender(m, owner.c_str()));
+        }
+        CHECK(dbus_message_has_path(m, service == native ? (front ? "/BluetoothStack" : rearPath) : testAdapter.path));
         auto *reply = dbus_message_new_method_return(m);
         CHECK(reply);
         if (dbus_message_is_method_call(m, DBUS_INTERFACE_PROPERTIES, "Get")) {
@@ -62,16 +67,16 @@ struct PairingTest : Bluez {
             CHECK(dbus_message_has_signature(m, "ss") &&
                   dbus_message_get_args(m, nullptr, DBUS_TYPE_STRING, &iface,
                                         DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID));
-            CHECK(!std::strcmp(iface, service == rear ? stack : "org.bluez.Adapter1"));
-            CHECK(!std::strcmp(name, service == rear ? "adapterAddress" : "Address"));
+            CHECK(!std::strcmp(iface, service == native ? stack : "org.bluez.Adapter1"));
+            CHECK(!std::strcmp(name, service == native ? "adapterAddress" : "Address"));
             ++addressReads;
-            const char *value = service == rear ? rearAddress : bluezAddress;
+            const char *value = service == native ? nativeAddress : bluezAddress;
             DBusMessageIter args;
             dbus_message_iter_init_append(reply, &args);
             variant(args, "s", &value);
         } else {
             // Fail on any direct Device1 write or unrelated category change.
-            CHECK(service == rear && dbus_message_is_method_call(m, stack, "setIncomingConnectionMode"));
+            CHECK(service == native && dbus_message_is_method_call(m, stack, "setIncomingConnectionMode"));
             const char *type = nullptr;
             dbus_bool_t enabled = FALSE;
             CHECK(dbus_message_has_signature(m, "sb") &&
@@ -96,7 +101,7 @@ struct PairingTest : Bluez {
         std::atomic<bool> done{false};
         std::thread services([&] {
             do {
-                for (auto *c : {bus, rear}) {
+                for (auto *c : {bus, native}) {
                     if (!c) continue;
                     CHECK(dbus_connection_read_write(c, 2));
                     while (auto *m = dbus_connection_pop_message(c)) {
@@ -180,6 +185,51 @@ struct PairingTest : Bluez {
         dbus_message_unref(m);
     }
 };
+
+void testNativePairing(bool directQca) {
+    auto adapter = testAdapter;
+    adapter.role = ADAPTER_FRONT;
+    adapter.native_bcm = !directQca;
+    adapter.direct_qca = directQca;
+    {
+        // The native front uses the stock phone mode and the vehicle's agent together.
+        PairingTest b;
+        b.installStack(address, true);
+        b.drive([&] { CHECK(rootd_bluetooth_start(&adapter)); });
+        CHECK(b.changes == "+" && b.addressReads == 2 && !b.registered && !b.isDefault);
+        b.addDevice(b.bus, device, 0x200, TRUE);
+        b.drive([] {});
+        CHECK(b.changes == "+"); // Explicitly blocked. Never override.
+        b.drive([] { rootd_bluetooth_stop(); });
+        CHECK(b.changes == "+-" && b.profiles.empty());
+    }
+    {
+        PairingTest b;
+        b.installStack(otherAddress, true);
+        b.start(adapter);
+        b.stop();
+        CHECK(b.addressReads == 2 && b.changes.empty());
+    }
+    {
+        PairingTest b;
+        b.installStack(address, true);
+        b.incomingError = DBUS_ERROR_ACCESS_DENIED;
+        b.start(adapter);
+        b.drive([] { rootd_pairing_resume(); rootd_pairing_tick(); });
+        b.stop();
+        CHECK(b.changes == "+"); // No retry or cleanup for a denied request.
+    }
+    {
+        PairingTest b;
+        b.start(adapter);
+        b.installStack(address, true);
+        b.drive([] {});
+        CHECK(b.changes == "+");
+        b.drive([] { rootd_pairing_resume(); rootd_pairing_tick(); });
+        b.stop();
+        CHECK(b.changes == "++-");
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -188,7 +238,7 @@ int main(int argc, char **argv) {
         // Exercise the production registration order and dispatcher as well
         // as the isolated signal parser. A failed agent must not open access.
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.failure = Bluez::Failure::DefaultAgent;
         b.drive([] { CHECK(!rootd_bluetooth_start(&testAdapter)); });
         CHECK(b.changes.empty() && b.profiles.empty() && !b.registered);
@@ -208,9 +258,10 @@ int main(int argc, char **argv) {
         b.stop();
         CHECK(b.changes.empty());
     }
+    for (bool directQca : {false, true}) testNativePairing(directQca);
     for (auto role : {ADAPTER_FRONT, ADAPTER_UNKNOWN}) {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         auto adapter = testAdapter;
         adapter.role = role;
         b.start(adapter);
@@ -220,9 +271,9 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         auto adapter = testAdapter;
-        std::strcpy(adapter.owner, dbus_bus_get_unique_name(b.rear));
+        std::strcpy(adapter.owner, dbus_bus_get_unique_name(b.native));
         b.start(adapter);
         b.stop();
         CHECK(!b.addressReads && b.changes.empty());
@@ -231,10 +282,10 @@ int main(int argc, char **argv) {
         // The same kernel name and native service can now identify a different
         // controller. Even matching live addresses must not change its mode.
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.start();
         CHECK(b.changes == "+");
-        b.bluezAddress = b.rearAddress = otherAddress;
+        b.bluezAddress = b.nativeAddress = otherAddress;
         b.addDevice(b.bus, device, 0x200, FALSE);
         b.drive([] {});
         b.stop();
@@ -242,15 +293,15 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.start();
-        b.rearAddress = otherAddress;
+        b.nativeAddress = otherAddress;
         b.stop();
         CHECK(b.changes == "+"); // Never disable a replacement on shutdown.
     }
     {
         PairingTest b;
-        b.installRear("02:00:00:ab:cd:01");
+        b.installStack("02:00:00:ab:cd:01");
         b.start();
         const dbus_uint32_t phone = 0x5a020c;
         const dbus_bool_t blocked = TRUE;
@@ -270,10 +321,10 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear("00:00:00:00:00:00");
+        b.installStack("00:00:00:00:00:00");
         b.start();
         CHECK(b.changes.empty());
-        b.rearAddress = "020000ABCD01";
+        b.nativeAddress = "020000ABCD01";
         b.addDevice(b.bus, device, 0x200, FALSE);
         b.drive([] {});
         b.stop();
@@ -281,7 +332,7 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.incomingError = DBUS_ERROR_ACCESS_DENIED;
         b.start();
         CHECK(b.changes == "+");
@@ -298,7 +349,7 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.incomingError = DBUS_ERROR_FAILED;
         b.start();
         CHECK(b.changes == "+");
@@ -310,7 +361,7 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.start();
         b.incomingError = DBUS_ERROR_ACCESS_DENIED;
         b.addDevice(b.bus, device, 0x200, FALSE);
@@ -325,22 +376,22 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.incomingError = DBUS_ERROR_ACCESS_DENIED;
         b.start();
-        closeBus(b.rear);
-        b.rear = nullptr;
+        closeBus(b.native);
+        b.native = nullptr;
         b.drive([] {});
         CHECK(b.changes == "+");
         b.incomingError = nullptr;
-        b.installRear();
+        b.installStack();
         b.drive([] {});
         b.stop();
         CHECK(b.changes == "++-"); // A replacement owner has its own policy.
     }
     {
         PairingTest b;
-        b.installRear(otherAddress);
+        b.installStack(otherAddress);
         b.start();
         b.addDevice(b.bus, device, 0x200, FALSE);
         b.drive([] {});
@@ -349,7 +400,7 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.start();
         CHECK(b.changes == "+");
         auto *other = connectBus();
@@ -371,14 +422,14 @@ int main(int argc, char **argv) {
     }
     {
         PairingTest b;
-        b.installRear();
+        b.installStack();
         b.start();
         CHECK(b.changes == "+");
-        closeBus(b.rear);
-        b.rear = nullptr;
+        closeBus(b.native);
+        b.native = nullptr;
         b.drive([] {});
         CHECK(b.changes == "+");
-        b.installRear();
+        b.installStack();
         b.drive([] {});
         CHECK(b.changes == "++");
         b.stop();

@@ -23,9 +23,9 @@ bool radio_publish(int *held_fd, const char *path, const char *line, size_t size
         *held_fd = -1;
         return !unlink(path) || errno == ENOENT;
     }
-    if (!size || size > 128) return false;
+    if (!size || size > RADIO_SNAPSHOT_MAX) return false;
     struct stat held, current;
-    char previous[128];
+    char previous[RADIO_SNAPSHOT_MAX];
     if (*held_fd >= 0 && !fstat(*held_fd, &held) && valid_snapshot(&held, geteuid()) && held.st_size == (off_t)size &&
         held.st_gid == group && !lstat(path, &current) &&
         current.st_dev == held.st_dev && current.st_ino == held.st_ino &&
@@ -52,9 +52,9 @@ bool radio_publish(int *held_fd, const char *path, const char *line, size_t size
     return fd >= 0;
 }
 
-bool radio_read(const char *path, char *line, size_t capacity, uid_t owner) {
+bool radio_read_at(int dirfd, const char *path, char *line, size_t capacity, uid_t owner) {
     if (!path) return false;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd = openat(dirfd, path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY);
     if (fd < 0) return false;
     struct stat st;
     struct flock lock = {.l_type = F_RDLCK, .l_whence = SEEK_SET};
@@ -66,4 +66,8 @@ bool radio_read(const char *path, char *line, size_t capacity, uid_t owner) {
     close(fd);
     if (ok) line[st.st_size - 1] = 0;
     return ok;
+}
+
+bool radio_read(const char *path, char *line, size_t capacity, uid_t owner) {
+    return radio_read_at(AT_FDCWD, path, line, capacity, owner);
 }

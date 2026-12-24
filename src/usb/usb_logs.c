@@ -1,11 +1,13 @@
 #define _GNU_SOURCE
 #include "usb_logs.h"
+#include "usb_bluetooth.h"
 #include "usb_output.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -83,13 +85,15 @@ void usb_logs(int rootfd, int volume) {
                 const char *name = entry->d_name;
                 size_t n = strlen(name);
                 if (*name != '.' && n > 4 && !strcmp(name + n - 4, ".log") &&
-                    strcmp(name, "allplay-usb.log") && strcmp(name, "qtcar.log"))
+                    strcmp(name, "allplay-usb.log") && strcmp(name, "qtcar.log") &&
+                    strcasecmp(name, "bluetooth.log"))
                     sync_log(base, name, logs, name);
             }
             closedir(dir);
         } else close(base);
     }
     sync_log(rootfd, "run/allplay-usb.log", logs, "allplay-usb.log");
+    usb_bluetooth(rootfd, logs);
     // svlogd keeps the live service log in current, separate from archives.
     sync_log(rootfd, "var/log/qtcar/current", logs, "qtcar.log");
     close(logs);

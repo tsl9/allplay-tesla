@@ -134,6 +134,7 @@ private:
     bool                        recording_ = false; // RTSP control thread only
     // Before SETUP advertise local capability. Afterwards mirror the agreed feature set.
     std::optional<bool>         screenHevc_;
+    bool                        advertiseParkVideo_ = true;
     int                         width_ = 1280, height_ = 720;
     template<class T> struct Stream {
         uint64_t type, scid;

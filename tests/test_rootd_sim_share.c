@@ -15,6 +15,11 @@
 #define JOURNAL "sim-share.rules"
 static const Hotspot ap = {"wlan1", "192.168.22.2", 24, 11};
 static const Hotspot bridge = {"br-ap", "10.9.8.33", 27, 42};
+static const Hotspot board = {"allplayap0", "192.168.245.1", 29, 244};
+static const char cellular_path[] = "1.1.1.1 from 192.168.245.2 via 192.168.20.1 dev eth0.2 table cellular\n"
+                                    "    cache iif allplayap0\n";
+static const char *path;
+static unsigned lookups;
 static const char good_route[] = "default via 192.168.20.1 dev eth0.2 \n";
 static const char *route = good_route;
 static bool cell, forward_enabled = true;
@@ -25,7 +30,8 @@ static char rules[COUNT][1024];
 
 bool cell_up(void) { return cell; }
 bool forwarding(const char *dev) {
-    assert(!strcmp(dev, "eth0.2") || !strcmp(dev, "wlan1") || !strcmp(dev, "br-ap"));
+    assert(!strcmp(dev, "eth0.2") || !strcmp(dev, "wlan1") || !strcmp(dev, "br-ap") ||
+           !strcmp(dev, board.ifname));
     return forward_enabled;
 }
 
@@ -57,6 +63,17 @@ static int change(int part, const char *op, const char *text) {
 int route_exec(const char *const a[], char *out, size_t cap) {
     ++queries;
     if (!strcmp(a[0], "route")) {
+        if (!strcmp(a[1], "get")) {
+            assert(!strcmp(a[2], "1.1.1.1") && !strcmp(a[3], "from") &&
+                   !strcmp(a[4], "192.168.245.2") && !strcmp(a[5], "iif") &&
+                   !strcmp(a[6], board.ifname) && !a[7]);
+            assert(strstr(rules[LOOKUP], "from 192.168.245.0/29 iif allplayap0 lookup cellular"));
+            ++lookups;
+            if (!path) return 2;
+            assert(strlen(path) < cap);
+            strcpy(out, path);
+            return 0;
+        }
         assert(!strcmp(a[1], "show") && !strcmp(a[2], "table") && !strcmp(a[3], "cellular") &&
                !strcmp(a[4], "default") && !a[5]);
         if (!route) return 2;
@@ -184,6 +201,31 @@ int main(void) {
     assert(mask() == 2 && !access(JOURNAL, F_OK));
     fail_del = -1;
     assert(rootd_sim_share_sync(false, NULL, ++t) == SIM_SHARE_OFF && !mask());
+    // Only the independent AP needs an additional forwarded route check.
+    assert(!lookups);
+    const char *wrong_paths[] = {NULL, "1.1.1.1 via 172.20.10.1 dev wlan0\n",
+        "1.1.1.1 via 192.168.20.1 dev eth0.20\n", "1.1.1.1 via 192.168.20.1 dev eth0.2 linkdown\n"};
+    for (size_t i = 0; i < sizeof wrong_paths / sizeof *wrong_paths; ++i) {
+        path = wrong_paths[i];
+        prior = writes;
+        assert(rootd_sim_share_sync(true, &board, ++t) == SIM_SHARE_ERROR);
+        assert(!mask() && writes == prior + 2 && access(JOURNAL, F_OK)); // add/delete rule only
+    }
+    path = cellular_path;
+    assert(rootd_sim_share_sync(true, &board, ++t) == SIM_SHARE_ACTIVE && mask() == 15);
+    assert(strstr(rules[MASQ], "-s 192.168.245.0/29 -o eth0.2") &&
+           strstr(rules[MASQ], "! --src-range 192.168.245.1-192.168.245.1"));
+    assert(strstr(rules[IN], "-i eth0.2 -o allplayap0 -d 192.168.245.0/29"));
+    assert(strstr(rules[OUT], "-i allplayap0 -o eth0.2 -s 192.168.245.0/29"));
+    path = wrong_paths[1];
+    assert(rootd_sim_share_sync(true, &board, t += 16000) == SIM_SHARE_ERROR && !mask());
+    path = cellular_path;
+    assert(rootd_sim_share_sync(true, &board, ++t) == SIM_SHARE_ACTIVE);
+    cell = false;
+    assert(rootd_sim_share_sync(true, &board, ++t) == SIM_SHARE_WAIT_CELL && !mask());
+    cell = true;
+    assert(rootd_sim_share_sync(true, &board, ++t) == SIM_SHARE_ACTIVE);
+    assert(rootd_sim_share_sync(false, &board, ++t) == SIM_SHARE_OFF && !mask());
     assert(!chdir("/") && !rmdir(dir));
     puts("PASS SIM sharing scope, rollback, replacement, recovery and loss of uplink");
     return 0;

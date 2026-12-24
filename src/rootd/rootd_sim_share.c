@@ -2,6 +2,7 @@
 // cellular table, global forwarding and the vehicle's existing rules alone.
 #define _GNU_SOURCE
 #include "rootd_sim_share.h"
+#include "rootd_ap_config.h"
 #include "rootd_net.h"
 
 #include <arpa/inet.h>
@@ -171,9 +172,31 @@ static bool withdraw(void) {
     return true;
 }
 
+// The onboard station may be the default uplink. Ask the kernel to resolve
+// a forwarded packet from the first lease before opening the AP's outbound
+// path. This lookup sends no traffic and never changes the vehicle's route.
+static bool onboard_cell_route(const Hotspot *ap) {
+    if (strcmp(ap->ifname, ROOTD_AP_NAME)) return true;
+    if (ap->prefix != 29) return false;
+    struct in_addr host;
+    if (inet_pton(AF_INET, ap->ip, &host) != 1 || (ntohl(host.s_addr) & 7) != 1) return false;
+    host.s_addr = htonl(ntohl(host.s_addr) + 1);
+    char client[INET_ADDRSTRLEN], result[1024];
+    if (!inet_ntop(AF_INET, &host, client, sizeof client) ||
+        route_exec((const char *[]){"route", "get", ROOTD_AP_DNS1, "from", client,
+                                   "iif", ap->ifname, NULL}, result, sizeof result)) return false;
+    result[strcspn(result, "\n")] = 0;
+    const char expected[] = " via " GATEWAY " dev " CELL;
+    const char *match = strstr(result, expected);
+    if (!match || strstr(result, "linkdown")) return false;
+    char next = match[sizeof expected - 1];
+    return !next || next == ' ';
+}
+
 static bool install(const Hotspot *ap) {
     active.ap = *ap;
     for (unsigned i = 0; i < PARTS; ++i) {
+        if (i == NAT && !onboard_cell_route(ap)) return false;
         int exists = rule(&active, i, "-C");
         if (!exists) continue;
         if (exists != 1) return false;
