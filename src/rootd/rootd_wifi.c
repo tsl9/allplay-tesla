@@ -156,13 +156,19 @@ static int discover(const struct ifaddrs *list, int fd, bool tcu, int *hardware,
     return 0;
 }
 
+int rootd_wifi_tcu(void) {
+    int tcu = present("/sys/bus/platform/devices/TCU0001:00");
+    if (!tcu && present("/sys/bus/platform/devices") != 1) return -1;
+    return tcu;
+}
+
 WifiDevice rootd_wifi_probe(int enabled, long long now_ms, Hotspot *out) {
     static long long deadline;
     *out = (Hotspot){0};
     if (enabled != 1) deadline = 0;
     if (enabled < 0) return WIFI_UNKNOWN;
-    int tcu = present("/sys/bus/platform/devices/TCU0001:00");
-    if (tcu < 0 || (!tcu && present("/sys/bus/platform/devices") != 1)) return WIFI_UNKNOWN;
+    int tcu = rootd_wifi_tcu();
+    if (tcu < 0) return WIFI_UNKNOWN;
     int hardware = tcu;
     if (!tcu) {
         // The board can unload its Wi-Fi driver when powered off. The power

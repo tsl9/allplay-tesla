@@ -15,6 +15,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define BLUEZ "org.bluez"
@@ -97,6 +98,220 @@ static bool hci_index(const char *name, uint16_t *index) {
     return true;
 }
 
+// Read one consistent property set per owner without activating stopped stacks.
+static DBusMessage *get_all(DBusConnection *bus, const char *dest, const char *path,
+                            const char *iface, DBusMessageIter *props, int timeout) {
+    DBusMessage *m = dbus_message_new_method_call(dest, path, DBUS_INTERFACE_PROPERTIES, "GetAll");
+    if (!m) return NULL;
+    if (!dbus_message_append_args(m, DBUS_TYPE_STRING, &iface, DBUS_TYPE_INVALID)) {
+        dbus_message_unref(m);
+        return NULL;
+    }
+    DBusMessage *reply = call(bus, m, timeout, NULL);
+    if (!reply) return NULL;
+    DBusMessageIter args;
+    if (!dbus_message_has_signature(reply, "a{sv}") || !dbus_message_iter_init(reply, &args)) {
+        dbus_message_unref(reply);
+        return NULL;
+    }
+    dbus_message_iter_recurse(&args, props);
+    return reply;
+}
+
+// Signature a{sv} was checked by the caller. Reject duplicate keys as ambiguous.
+static bool field(DBusMessageIter props, const char *key, int type, void *out) {
+    bool found = false;
+    for (; dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY;
+         dbus_message_iter_next(&props)) {
+        DBusMessageIter pair, value;
+        const char *name;
+        dbus_message_iter_recurse(&props, &pair);
+        dbus_message_iter_get_basic(&pair, &name);
+        if (strcmp(name, key)) continue;
+        dbus_message_iter_next(&pair);
+        dbus_message_iter_recurse(&pair, &value);
+        if (found || dbus_message_iter_get_arg_type(&value) != type) return false;
+        dbus_message_iter_get_basic(&value, out);
+        found = true;
+    }
+    return found;
+}
+
+static bool flag_is(DBusMessageIter props, const char *key, bool expected) {
+    dbus_bool_t value;
+    return field(props, key, DBUS_TYPE_BOOLEAN, &value) && !!value == expected;
+}
+
+// Keep each version on a single line. Drop invalid, oversized and address-
+// shaped values instead of printing arbitrary service data in a USB log.
+static void version_label(DBusMessageIter props, const char *key, char *out, size_t capacity) {
+    const char *value;
+    if (!field(props, key, DBUS_TYPE_STRING, &value) || !*value) return;
+    size_t n = strnlen(value, capacity);
+    char address[18];
+    if (n >= capacity || allplay_normalize_address(value, address) ||
+        strspn(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._+()-") != n ||
+        strspn(value, " ") == n) return;
+    for (size_t i = 0; i < n; ++i) out[i] = value[i] == ' ' ? '_' : value[i];
+    out[n] = 0;
+}
+
+AdapterVersions rootd_adapter_versions(DBusConnection *bus, AdapterRole role) {
+    AdapterVersions result = {0};
+    if (!bus || (role != ADAPTER_FRONT && role != ADAPTER_REAR)) return result;
+    bool rear = role == ADAPTER_REAR;
+    DBusMessageIter props;
+    DBusMessage *reply = get_all(bus, rear ? STACK "Rear" : STACK,
+                                 rear ? "/BluetoothStackRear" : "/BluetoothStack", STACK, &props, 150);
+    if (reply) {
+        result.available = true;
+        version_label(props, "adapterHardwareVersion", result.hardware, sizeof result.hardware);
+        version_label(props, "adapterSoftwareVersion", result.software, sizeof result.software);
+        dbus_message_unref(reply);
+    }
+    return result;
+}
+
+static bool same_address(DBusMessageIter props, const char *key, const AllplayAdapter *a) {
+    const char *raw;
+    char mac[18];
+    return field(props, key, DBUS_TYPE_STRING, &raw) &&
+           allplay_normalize_address(raw, mac) && !strcmp(mac, a->address);
+}
+
+static int nibble(char c);
+
+// A leading zero is decimal unless followed by x or X. Reject signs,
+// whitespace, trailing data, overflow and the two sentinel values.
+static bool parse_lmp(const char *text, uint16_t *lmp) {
+    unsigned value = 0, base = 10;
+    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        text += 2;
+        base = 16;
+    }
+    for (; *text; ++text) {
+        int digit = nibble(*text);
+        if (digit < 0 || (unsigned)digit >= base) return false;
+        value = value * base + digit;
+        if (value >= UINT16_MAX) return false;
+    }
+    if (!value) return false;
+    *lmp = (uint16_t)value;
+    return true;
+}
+
+static DBusMessage *native_front(DBusConnection *bus, const AllplayAdapter *a,
+                                 bool idle, uint16_t *lmp) {
+    uint16_t index;
+    if (!bus || !a || a->role != ADAPTER_FRONT || a->owner[0] != ':' ||
+        strncmp(a->path, HCI_PREFIX, sizeof HCI_PREFIX - 1) ||
+        !hci_index(a->path + strlen("/org/bluez/"), &index) || index != a->index)
+        return NULL;
+    DBusMessageIter props;
+    DBusMessage *reply = get_all(bus, STACK, "/BluetoothStack", STACK, &props, 500);
+    if (!reply) return NULL;
+    const char *hw;
+    if (same_address(props, "adapterAddress", a) &&
+        flag_is(props, "adapterAbnormal", false) &&
+        field(props, "adapterHardwareVersion", DBUS_TYPE_STRING, &hw) && parse_lmp(hw, lmp) &&
+        (!idle || (flag_is(props, "phoneConnected", false) &&
+                   flag_is(props, "mediaplayerConnected", false)))) return reply;
+    dbus_message_unref(reply);
+    return NULL;
+}
+
+// Reject a stale native reply if the front stack changed during the BlueZ read.
+static bool same_front_owner(DBusConnection *bus, DBusMessage *native) {
+    const char *name = STACK, *owner;
+    DBusMessage *m = dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS,
+                                                  DBUS_INTERFACE_DBUS, "GetNameOwner");
+    if (!m) return false;
+    if (!dbus_message_append_args(m, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)) {
+        dbus_message_unref(m);
+        return false;
+    }
+    DBusMessage *reply = call(bus, m, 500, NULL);
+    if (!reply) return false;
+    bool same = dbus_message_has_sender(reply, DBUS_SERVICE_DBUS) &&
+                dbus_message_get_args(reply, NULL, DBUS_TYPE_STRING, &owner, DBUS_TYPE_INVALID) &&
+                owner[0] == ':' && dbus_message_has_sender(native, owner);
+    dbus_message_unref(reply);
+    return same;
+}
+
+bool rootd_adapter_front_info(DBusConnection *bus, const AllplayAdapter *a, uint16_t *lmp) {
+    if (!lmp) return false;
+    *lmp = 0;
+    uint16_t value;
+    DBusMessage *native = native_front(bus, a, false, &value);
+    if (!native) return false;
+    DBusMessageIter props;
+    DBusMessage *reply = get_all(bus, BLUEZ, a->path, ADAPTER, &props, 500);
+    bool live = reply && dbus_message_has_sender(reply, a->owner) &&
+                same_address(props, "Address", a) && flag_is(props, "Powered", true) &&
+                same_front_owner(bus, native);
+    if (reply) dbus_message_unref(reply);
+    dbus_message_unref(native);
+    if (live) *lmp = value;
+    return live;
+}
+
+// Do not filter by pairing, UUID or phone class here. Even a transient device
+// can have a live connection that would be lost during front recovery.
+static bool front_idle_inventory(DBusMessage *reply, const AllplayAdapter *a) {
+    if (!dbus_message_has_sender(reply, a->owner) ||
+        !dbus_message_has_signature(reply, "a{oa{sa{sv}}}")) return false;
+    bool found = false;
+    size_t len = strlen(a->path);
+    DBusMessageIter args, objects;
+    dbus_message_iter_init(reply, &args);
+    dbus_message_iter_recurse(&args, &objects);
+    for (; dbus_message_iter_get_arg_type(&objects) == DBUS_TYPE_DICT_ENTRY;
+         dbus_message_iter_next(&objects)) {
+        DBusMessageIter item, interfaces;
+        const char *path;
+        dbus_message_iter_recurse(&objects, &item);
+        dbus_message_iter_get_basic(&item, &path);
+        dbus_message_iter_next(&item);
+        dbus_message_iter_recurse(&item, &interfaces);
+        for (; dbus_message_iter_get_arg_type(&interfaces) == DBUS_TYPE_DICT_ENTRY;
+             dbus_message_iter_next(&interfaces)) {
+            DBusMessageIter iface, props;
+            const char *name;
+            dbus_message_iter_recurse(&interfaces, &iface);
+            dbus_message_iter_get_basic(&iface, &name);
+            dbus_message_iter_next(&iface);
+            dbus_message_iter_recurse(&iface, &props);
+            if (!strcmp(name, ADAPTER) && !strcmp(path, a->path)) {
+                if (found || !same_address(props, "Address", a) ||
+                    !flag_is(props, "Powered", true) || !flag_is(props, "Discovering", false))
+                    return false;
+                found = true;
+            } else if (!strcmp(name, BLUEZ ".Device1")) {
+                const char *parent;
+                bool child = !strncmp(path, a->path, len) && path[len] == '/';
+                if (!field(props, "Adapter", DBUS_TYPE_OBJECT_PATH, &parent) ||
+                    child != (!strcmp(parent, a->path)) ||
+                    (child && !flag_is(props, "Connected", false))) return false;
+            }
+        }
+    }
+    return found;
+}
+
+bool rootd_adapter_front_idle(DBusConnection *bus, const AllplayAdapter *a) {
+    uint16_t lmp;
+    DBusMessage *native = native_front(bus, a, true, &lmp);
+    if (!native) return false;
+    DBusMessage *request = dbus_message_new_method_call(BLUEZ, "/",
+        "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
+    DBusMessage *reply = call(bus, request, 800, NULL);
+    bool idle = reply && front_idle_inventory(reply, a) && same_front_owner(bus, native);
+    if (reply) dbus_message_unref(reply);
+    dbus_message_unref(native);
+    return idle;
+}
+
 // 99-infoz-bluez-tty.rules writes a kernel name on add and truncates it on remove.
 static void role_marker(const char *path, char name[9]) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -111,6 +326,15 @@ static void role_marker(const char *path, char name[9]) {
     if (n < 9 && hci_index(data, &index)) strcpy(name, data);
 }
 
+bool rootd_adapter_front_marker(const AllplayAdapter *a) {
+    if (!a || a->role != ADAPTER_FRONT) return false;
+    char front[9] = {0}, rear[9] = {0};
+    role_marker("/var/run/btd/bt-front", front);
+    role_marker("/var/run/btd-rear/bt-rear", rear);
+    uint16_t index;
+    return hci_index(front, &index) && index == a->index && strcmp(front, rear);
+}
+
 static bool identify_role(const AdapterHints *hints, AllplayAdapter *a) {
     const char *name = strrchr(a->path, '/') + 1;
     bool rear = !strcmp(name, hints->rear) || !strcmp(a->address, hints->rear_address);
@@ -122,6 +346,9 @@ static bool identify_role(const AdapterHints *hints, AllplayAdapter *a) {
         if ((*marker && strcmp(marker, name)) || (*address && strcmp(address, a->address)))
             return false;
         a->role = rear ? ADAPTER_REAR : ADAPTER_FRONT;
+        if (front && hints->front_bcm && hints->front_direct_qca) return false;
+        a->native_bcm = front && hints->front_bcm;
+        a->direct_qca = front && hints->front_direct_qca;
     }
     return true;
 }
@@ -163,14 +390,16 @@ static int adapter_properties(DBusMessageIter interfaces, AllplayAdapter *a, boo
 }
 
 int rootd_adapter_choose(DBusMessage *objects, const AdapterHints *hints, AdapterProbe probe,
-                         const char *avoid_address, AllplayAdapter *out) {
+                         AdapterRole required, const char *avoid_address, AllplayAdapter *out,
+                         bool *try_front) {
     *out = (AllplayAdapter){0};
+    if (try_front) *try_front = false;
     if (!objects || dbus_message_get_type(objects) != DBUS_MESSAGE_TYPE_METHOD_RETURN ||
         !dbus_message_has_signature(objects, "a{oa{sa{sv}}}")) return -1;
     const char *owner = dbus_message_get_sender(objects);
     if (!owner || owner[0] != ':' || strlen(owner) >= sizeof out->owner) return -1;
     int best = -1;
-    bool uncertain = false;
+    bool uncertain = false, front_listed = false;
     DBusMessageIter args, array;
     dbus_message_iter_init(objects, &args);
     dbus_message_iter_recurse(&args, &array);
@@ -194,6 +423,13 @@ int rootd_adapter_choose(DBusMessage *objects, const AdapterHints *hints, Adapte
         strcpy(a.path, path);
         strcpy(a.owner, owner);
         if (!identify_role(hints, &a)) { uncertain = true; continue; }
+        if (a.role == ADAPTER_FRONT) front_listed = true;
+        if (required != ADAPTER_UNKNOWN) {
+            if (a.role != required) continue;
+            // A stale udev marker alone must not direct a manual selection.
+            const char *address = required == ADAPTER_FRONT ? hints->front_address : hints->rear_address;
+            if (!*address) { uncertain = true; continue; }
+        }
         RadioKind kind = probe(&a);
         if (kind == RADIO_UNUSABLE) continue;
         PairedDevices phones;
@@ -208,15 +444,21 @@ int rootd_adapter_choose(DBusMessage *objects, const AdapterHints *hints, Adapte
             paired = true;
             if (flags & DEVICE_CONNECTED) connected = true;
         }
-        // Prefer a working phone link. Virtual TCU transports can report
-        // BR/EDR yet fail inquiry, so prefer a physical radio for new links.
+        // Only a recent setup failure outranks the front, including a virtual
+        // TCU. Phone history and transport still order the fallback candidates.
         int rank = 64 * (!avoid_address || strcmp(avoid_address, a.address) != 0) +
-                   32 * connected + 16 * (kind == RADIO_CLASSIC) + 8 * paired +
-                   4 * (a.role == ADAPTER_REAR) + 2 * (a.role != ADAPTER_UNKNOWN) + powered;
+                   32 * (a.role == ADAPTER_FRONT) + 16 * connected + 8 * (kind == RADIO_CLASSIC) +
+                   4 * paired + 2 * (a.role == ADAPTER_REAR) + powered;
         if (rank > best || (rank == best && a.index < out->index)) {
             *out = a;
             best = rank;
         }
+    }
+    if (best >= 0 && !uncertain && hints->front_address[0] && !front_listed) {
+        fputs("allplay-rootd: native front Bluetooth address has no matching BlueZ Adapter1\n", stderr);
+        if (try_front && required == ADAPTER_UNKNOWN && !hints->front[0] &&
+            (!avoid_address || strcmp(avoid_address, hints->front_address)))
+            *try_front = true;
     }
     return best >= 0 ? 1 : uncertain ? -1 : 0;
 }
@@ -286,19 +528,54 @@ static RadioKind probe_controller(const AllplayAdapter *a) {
     return RADIO_CLASSIC;
 }
 
-int rootd_adapter_find(DBusConnection *bus, const char *avoid_address, AllplayAdapter *out) {
+static bool current_stack(char line[32]) {
+    FILE *f = popen("/usr/bin/bt-type 2>/dev/null", "r");
+    if (!f) return false;
+    size_t n = fread(line, 1, 32, f);
+    bool complete = feof(f) && !ferror(f);
+    int status = pclose(f);
+    if (!complete || n == 32 || status == -1 || !WIFEXITED(status) || WEXITSTATUS(status))
+        return false;
+    if (n && line[n - 1] == '\n') --n;
+    if (n && line[n - 1] == '\r') --n;
+    line[n] = 0;
+    return n && strspn(line, "abcdefghijklmnopqrstuvwxyz0123456789-") == n;
+}
+
+bool rootd_adapter_stack_is(const char *expected) {
+    char line[32];
+    return current_stack(line) && !strcmp(line, expected);
+}
+
+int rootd_adapter_find(DBusConnection *bus, AdapterRole required, const char *avoid_address,
+                       AllplayAdapter *out, bool *try_front) {
     *out = (AllplayAdapter){0};
+    if (try_front) *try_front = false;
     if (!bus) return -1;
     AdapterHints hints = {0};
     role_marker("/var/run/btd/bt-front", hints.front);
     role_marker("/var/run/btd-rear/bt-rear", hints.rear);
     stack_address(bus, STACK, "/BluetoothStack", hints.front_address);
     stack_address(bus, STACK "Rear", "/BluetoothStackRear", hints.rear_address);
+    // Use the vehicle's active stack and seat identity, never an HCI number,
+    // dotted hardware revision, board name or software release.
+    char type[32] = {0};
+    if (required != ADAPTER_REAR && (hints.front[0] || hints.front_address[0]) && current_stack(type)) {
+        hints.front_bcm = !strcmp(type, "bluez-bcm");
+        hints.front_direct_qca = !strcmp(type, "bluez-qca");
+    }
     DBusMessage *request = dbus_message_new_method_call(BLUEZ, "/",
         "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
-    DBusMessage *objects = call(bus, request, 1500, NULL);
-    if (!objects) return -1;
-    int result = rootd_adapter_choose(objects, &hints, probe_controller, avoid_address, out);
+    // A single Synergy adapter can be running with no BlueZ daemon. Only
+    // an explicit missing owner is absence. A timeout or denial is unknown.
+    DBusError error = DBUS_ERROR_INIT;
+    DBusMessage *objects = call(bus, request, 1500, &error);
+    bool absent = dbus_error_has_name(&error, DBUS_ERROR_SERVICE_UNKNOWN) ||
+                  dbus_error_has_name(&error, DBUS_ERROR_NAME_HAS_NO_OWNER);
+    dbus_error_free(&error);
+    if (!objects) return absent && !hints.front[0] && !hints.rear[0] ? 0 : -1;
+    int result = rootd_adapter_choose(objects, &hints, probe_controller, required, avoid_address,
+                                      out, try_front);
     dbus_message_unref(objects);
     return result;
 }

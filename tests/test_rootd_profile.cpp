@@ -2,28 +2,44 @@
 
 namespace {
 unsigned disconnects = 0;
+enum class FrontStack { Default, Bcm, DirectQca };
 
 struct ProfileTest : Bluez {
-    void start(Failure fault = Failure::None, AdapterRole role = ADAPTER_REAR) {
+    void start(Failure fault = Failure::None, AdapterRole role = ADAPTER_REAR,
+               FrontStack stack = FrontStack::Default) {
         CHECK(profiles.empty() && !registered);
         owner.clear();
         failure = fault;
         attempts = 0;
         auto adapter = testAdapter;
         adapter.role = role;
+        adapter.native_bcm = stack == FrontStack::Bcm;
+        adapter.direct_qca = stack == FrontStack::DirectQca;
         std::strcpy(adapter.owner, dbus_bus_get_unique_name(bus));
         const bool success = failure == Failure::None || failure == Failure::ClientProfile;
         serve([&] {
             CHECK(rootd_profile_start(&adapter) == success);
             if (success) {
                 CHECK(rootd_profile_start(&adapter));
+                if (role == ADAPTER_FRONT) {
+                    for (auto mode : {FrontStack::Default, FrontStack::Bcm, FrontStack::DirectQca}) {
+                        if (mode == stack) continue;
+                        auto otherMode = adapter;
+                        otherMode.native_bcm = mode == FrontStack::Bcm;
+                        otherMode.direct_qca = mode == FrontStack::DirectQca;
+                        CHECK(!rootd_profile_start(&otherMode));
+                    }
+                }
                 adapter.address[16] = '2';
                 CHECK(!rootd_profile_start(&adapter));
             }
         });
         CHECK(attempts == (fault == Failure::SecondProfile ? 2u : 3u));
-        if (success) CHECK(profiles.count(carplay) && profiles.count(wireless) && registered && isDefault);
-        else CHECK(profiles.empty() && !registered);
+        if (success) {
+            CHECK(profiles.count(carplay) && profiles.count(wireless));
+            const bool needAgent = role != ADAPTER_FRONT || stack == FrontStack::Default;
+            CHECK(registered == needAgent && isDefault == needAgent);
+        } else CHECK(profiles.empty() && !registered);
     }
 
     void stop() {
@@ -165,6 +181,17 @@ int main(int argc, char **argv) {
         for (auto *path : {wireless, carplay, client, agentPath}) {
             b.start();
             b.call(b.bus, path, "Release", true);
+            b.stop();
+        }
+        // Native front stacks keep their pairing UI. A stale Agent1 call must
+        // neither accept a pairing nor tear down the registered profiles.
+        for (auto mode : {FrontStack::Bcm, FrontStack::DirectQca}) {
+            b.start(Bluez::Failure::None, ADAPTER_FRONT, mode);
+            CHECK(b.profiles.count(client) && !b.registered && !b.isDefault);
+            b.call(b.bus, agentPath, "RequestPinCode", false);
+            b.call(b.bus, agentPath, "Release", false);
+            exerciseFd(b, b.bus, wireless);
+            exerciseFd(b, b.bus, carplay);
             b.stop();
         }
         b.start(Bluez::Failure::None, ADAPTER_FRONT);

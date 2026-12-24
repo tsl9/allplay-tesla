@@ -1,8 +1,15 @@
 // A private BlueZ service exercises the policy read/modify/write sequence.
 // No management socket, controller or system bus is used.
 #include "rootd_adapter.h"
+#include "rootd_bluetooth_log.h"
 #include "rootd_reconnect.h"
 #include "test_rootd_bluez.h"
+extern "C" {
+#include "radio_snapshot.h"
+#include "usb_bluetooth.h"
+}
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <vector>
 
 namespace {
@@ -10,6 +17,33 @@ using Services = std::vector<std::string>;
 constexpr auto media = "0000110a-0000-1000-8000-00805f9b34fb";
 constexpr auto vendor = "12345678-9012-3456-7890-abcdef012345";
 constexpr auto upperCarPlay = "EC884348-CD41-40A2-9727-575D50BF1FD3";
+constexpr auto nativeStack = "com.tesla.BluetoothStack";
+constexpr auto rearStack = "com.tesla.BluetoothStackRear";
+
+struct Dict : DBusMessageIter {
+    DBusMessageIter &parent;
+    Dict(DBusMessageIter &p, int type, const char *sig = nullptr) : parent(p) {
+        CHECK(dbus_message_iter_open_container(&parent, type, sig, this));
+    }
+    ~Dict() { CHECK(dbus_message_iter_close_container(&parent, this)); }
+    void put(int type, const void *value) { CHECK(dbus_message_iter_append_basic(this, type, value)); }
+    template<class T> void prop(const char *name, const char *sig, T value) {
+        Dict item(*this, DBUS_TYPE_DICT_ENTRY);
+        item.put(DBUS_TYPE_STRING, &name);
+        Dict variant(item, DBUS_TYPE_VARIANT, sig);
+        variant.put(*sig, &value);
+    }
+};
+
+template<class Fill> void object(Dict &objects, const char *path, const char *iface, Fill fill) {
+    Dict item(objects, DBUS_TYPE_DICT_ENTRY);
+    item.put(DBUS_TYPE_OBJECT_PATH, &path);
+    Dict interfaces(item, DBUS_TYPE_ARRAY, "{sa{sv}}");
+    Dict entry(interfaces, DBUS_TYPE_DICT_ENTRY);
+    entry.put(DBUS_TYPE_STRING, &iface);
+    Dict props(entry, DBUS_TYPE_ARRAY, "{sv}");
+    fill(props);
+}
 
 struct AdapterBus : Bluez {
     DBusConnection *caller = connectBus(), *replacement = connectBus();
@@ -20,21 +54,80 @@ struct AdapterBus : Bluez {
     enum class Fault { None, ReadDenied, WrongType, WriteDenied, BadReply, ReplaceOwner };
     Fault fault = Fault::None;
     unsigned reads = 0, writes = 0;
+    const char *nativeMac = testAdapter.address, *hw = "4025", *sw = "5.77";
+    dbus_bool_t abnormal = false, powered = true, scanning = false;
+    dbus_bool_t phone = false, mediaActive = false, connected = false;
+    bool missingConnection = false, missingAdapter = false, replaceNative = false;
 
     AdapterBus() { std::strcpy(adapter.owner, dbus_bus_get_unique_name(bus)); }
     ~AdapterBus() { closeBus(replacement); closeBus(caller); }
 
+    void adapterProps(Dict &props) {
+        props.prop("Address", "s", address);
+        props.prop("Powered", "b", powered);
+        props.prop("Discovering", "b", scanning);
+    }
+
+    DBusMessage *getAll(DBusMessage *m) {
+        const char *iface;
+        CHECK(!dbus_message_get_auto_start(m));
+        CHECK(dbus_message_get_args(m, nullptr, DBUS_TYPE_STRING, &iface, DBUS_TYPE_INVALID));
+        auto *reply = dbus_message_new_method_return(m);
+        CHECK(reply);
+        DBusMessageIter args;
+        dbus_message_iter_init_append(reply, &args);
+        Dict props(args, DBUS_TYPE_ARRAY, "{sv}");
+        if (!std::strcmp(iface, nativeStack) && dbus_message_has_destination(m, rearStack)) {
+            CHECK(dbus_message_has_path(m, "/BluetoothStackRear"));
+            props.prop("adapterSoftwareVersion", "s", "Rear 6.02+test");
+            props.prop("adapterHardwareVersion", "s", "331");
+            props.prop("adapterName", "s", "private-name");
+        } else if (!std::strcmp(iface, nativeStack)) {
+            CHECK(dbus_message_has_path(m, "/BluetoothStack") && dbus_message_has_destination(m, nativeStack));
+            props.prop("adapterAddress", "s", nativeMac);
+            if (sw) props.prop("adapterSoftwareVersion", "s", sw);
+            if (hw) props.prop("adapterHardwareVersion", "s", hw);
+            props.prop("adapterAbnormal", "b", abnormal);
+            props.prop("phoneConnected", "b", phone);
+            props.prop("mediaplayerConnected", "b", mediaActive);
+        } else {
+            CHECK(!std::strcmp(iface, "org.bluez.Adapter1") &&
+                  dbus_message_has_path(m, adapter.path) && dbus_message_has_destination(m, bluez));
+            if (replaceNative) {
+                CHECK(dbus_bus_release_name(bus, nativeStack, nullptr) == DBUS_RELEASE_NAME_REPLY_RELEASED);
+                CHECK(dbus_bus_request_name(replacement, nativeStack, DBUS_NAME_FLAG_DO_NOT_QUEUE,
+                                           nullptr) == DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER);
+            }
+            adapterProps(props);
+        }
+        return reply;
+    }
+
     DBusMessage *inventory(DBusMessage *m) {
         CHECK(dbus_message_has_path(m, "/") && dbus_message_has_destination(m, bluez));
+        CHECK(!dbus_message_get_auto_start(m));
         if (fault == Fault::ReadDenied)
             return dbus_message_new_error(m, DBUS_ERROR_ACCESS_DENIED, "mock enumeration denied");
         auto *reply = dbus_message_new_method_return(m);
         CHECK(reply);
         if (fault == Fault::BadReply) return reply;
-        DBusMessageIter args, array;
+        DBusMessageIter args;
         dbus_message_iter_init_append(reply, &args);
-        CHECK(dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "{oa{sa{sv}}}", &array));
-        CHECK(dbus_message_iter_close_container(&args, &array));
+        Dict objects(args, DBUS_TYPE_ARRAY, "{oa{sa{sv}}}");
+        if (adapter.role == ADAPTER_FRONT) {
+            // A connected device on hci120 does not belong to the monitored hci12.
+            object(objects, "/org/bluez/hci120/dev_02_00_00_00_00_02", "org.bluez.Device1", [](Dict &p) {
+                p.prop("Adapter", "o", "/org/bluez/hci120");
+                p.prop("Connected", "b", dbus_bool_t(true));
+            });
+            object(objects, device, "org.bluez.Device1", [&](Dict &p) {
+                p.prop("Adapter", "o", adapter.path);
+                p.prop("Paired", "b", dbus_bool_t(false));
+                if (!missingConnection) p.prop("Connected", "b", connected);
+            });
+            if (!missingAdapter)
+                object(objects, adapter.path, "org.bluez.Adapter1", [&](Dict &p) { adapterProps(p); });
+        }
         return reply;
     }
 
@@ -113,8 +206,9 @@ struct AdapterBus : Bluez {
                             CHECK(dbus_message_has_sender(m, dbus_bus_get_unique_name(caller)));
                             const bool query = dbus_message_is_method_call(m,
                                 "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
-                            CHECK(query || dbus_message_has_path(m, adapter.path));
-                            auto *reply = query ? inventory(m) :
+                            const bool all = dbus_message_is_method_call(m, DBUS_INTERFACE_PROPERTIES, "GetAll");
+                            CHECK(query || all || dbus_message_has_path(m, adapter.path));
+                            auto *reply = query ? inventory(m) : all ? getAll(m) :
                                 dbus_message_is_method_call(m, DBUS_INTERFACE_PROPERTIES, "Get")
                                     ? getProperty(c, m) : setPolicy(c, m);
                             CHECK(reply && dbus_connection_send(c, reply, nullptr));
@@ -135,11 +229,151 @@ struct AdapterBus : Bluez {
         serveAdapter([&] { CHECK(rootd_adapter_live(caller, &adapter) == expected); });
     }
 
+    void front(uint16_t expected, bool idle) {
+        serveAdapter([&] {
+            uint16_t lmp = UINT16_MAX;
+            CHECK(rootd_adapter_front_info(caller, &adapter, &lmp) == (expected != 0));
+            CHECK(lmp == expected);
+            CHECK(rootd_adapter_front_idle(caller, &adapter) == idle);
+        });
+    }
+
+    void testBluetoothLog() {
+        char temp[] = "/tmp/allplay-bt-log-XXXXXX";
+        CHECK(mkdtemp(temp));
+        const std::string path = std::string(temp) + BLUETOOTH_SNAPSHOT_PATH;
+        int dir = open(temp, O_RDONLY | O_DIRECTORY | O_CLOEXEC), held = -1;
+        CHECK(dir >= 0 && !mkdirat(dir, "run", 0700));
+        FrontGuard guard{};
+        guard.observed = adapter;
+        guard.last = FRONT_FW_MISMATCH;
+        guard.patch = {{0x12, 0x200, 0x4d41}, 0x12, 0x400b0200, 0x200, 0xfb9, 0xfb9};
+        guard.attempts = 1;
+        auto snapshot = [&] {
+            serveAdapter([&] {
+                CHECK(rootd_bluetooth_log(&held, path.c_str(), caller, &adapter, true, &guard));
+            });
+            usb_bluetooth(dir, dir);
+            int fd = openat(dir, "bluetooth.log", O_RDONLY | O_CLOEXEC);
+            char text[2048];
+            ssize_t n = read(fd, text, sizeof text);
+            CHECK(fd >= 0 && n > 0 && n < sizeof text && !close(fd));
+            std::string log(text, n);
+            CHECK(log.find(nativeMac) == std::string::npos);
+            CHECK(log.find("private-name") == std::string::npos);
+            return log;
+        };
+        std::string log = snapshot();
+        CHECK(log.find("selected=front controller=hci12 advertising=yes attempts=1 fallback=no") != std::string::npos);
+        CHECK(log.find("front service=available hardware=4025 software=5.77 patch=mismatch") != std::string::npos);
+        CHECK(log.find("product=0x00000012 soc=0x400B0200 rom=0x0200 lmp=0x0FB9 running=0x0FB9 expected=0x4D41") != std::string::npos);
+        CHECK(log.find("rear service=unavailable hardware=unknown software=unknown") != std::string::npos);
+        CHECK(dbus_bus_request_name(bus, rearStack, DBUS_NAME_FLAG_DO_NOT_QUEUE, nullptr) ==
+              DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER);
+        // Never mix a previous owner's patch with a new HCI registration.
+        guard.observed.owner[0] = 0;
+        hw = "02-00-00-AB-CD-01";
+        sw = "5.78\nphone=private-name";
+        log = snapshot();
+        CHECK(log.find("front service=available hardware=unknown software=unknown patch=unknown") != std::string::npos);
+        CHECK(log.find("running=unknown") != std::string::npos);
+        CHECK(log.find("rear service=available hardware=331 software=Rear_6.02+test") != std::string::npos);
+        adapter.native_bcm = true;
+        hw = "002.002.014";
+        sw = "5.77";
+        log = snapshot();
+        CHECK(log.find("hardware=002.002.014 software=5.77 stack=bluez-bcm pairing=native patch=not_applicable") != std::string::npos);
+        CHECK(log.find("running=unknown expected=unknown") != std::string::npos);
+        adapter.native_bcm = false;
+        adapter.direct_qca = true;
+        hw = "SOC_VER_QCA7605_V2";
+        sw = "2102";
+        log = snapshot();
+        CHECK(log.find("hardware=SOC_VER_QCA7605_V2 software=2102 stack=bluez-qca pairing=native patch=unknown") != std::string::npos);
+        CHECK(log.find("running=unknown") != std::string::npos);
+        adapter.direct_qca = false;
+        sw = "5.77";
+        hw = "4025";
+        CHECK(radio_publish(&held, path.c_str(), nullptr, 0, getegid()));
+        CHECK(!unlinkat(dir, "bluetooth.log", 0) && !unlinkat(dir, "run", AT_REMOVEDIR));
+        CHECK(!close(dir) && !rmdir(temp));
+    }
+
+    void testFront() {
+        front(0, false); // rear
+        adapter.role = ADAPTER_FRONT;
+        front(0, false); // stack not running
+        CHECK(dbus_bus_request_name(bus, nativeStack, DBUS_NAME_FLAG_DO_NOT_QUEUE, nullptr) ==
+              DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER);
+        testBluetoothLog();
+        front(0x0fb9, true);
+        for (auto *busy : {&phone, &mediaActive, &scanning, &connected}) {
+            *busy = true;
+            front(0x0fb9, false);
+            *busy = false;
+        }
+        missingConnection = true;
+        front(0x0fb9, false);
+        missingConnection = false;
+        missingAdapter = true;
+        front(0x0fb9, false);
+        missingAdapter = false;
+        for (auto invalid : {Fault::ReadDenied, Fault::BadReply}) {
+            fault = invalid;
+            front(0x0fb9, false);
+        }
+        fault = Fault::None;
+        nativeMac = "02:00:00:AB:CD:03";
+        front(0, false);
+        nativeMac = testAdapter.address;
+        address = "02:00:00:AB:CD:02";
+        front(0, false);
+        address = testAdapter.address;
+        abnormal = true;
+        front(0, false);
+        abnormal = false;
+        powered = false;
+        front(0, false);
+        powered = true;
+        sw = "5.78";
+        front(0x0fb9, true);
+        sw = nullptr;
+        hw = "19776";
+        front(0x4d40, true);
+        hw = "0x5BAC";
+        front(0x5bac, true);
+        hw = "0Xfffe";
+        front(65534, true);
+        hw = "00010";
+        front(10, true);
+        hw = "1";
+        front(1, true);
+        hw = nullptr;
+        front(0, false);
+        for (auto bad : {"", " ", " 4025", "+4025", "-1", "4025x", "4025 ", "4d40", "0x",
+                         "0x0", "0x4D4G", "0xFFFF", "0x10000", "0", "65535", "65536",
+                         "18446744073709551617"}) {
+            hw = bad;
+            front(0, false);
+        }
+        hw = "50000";
+        ++adapter.index;
+        front(0, false);
+        --adapter.index;
+        replaceNative = true;
+        front(0, true); // Old native sample rejected, fresh idle check uses the new owner.
+        replaceNative = false;
+        front(50000, true);
+    }
+
     void find(int expected, Fault failure = Fault::None) {
         fault = failure;
         AllplayAdapter result = adapter;
-        serveAdapter([&] { CHECK(rootd_adapter_find(caller, nullptr, &result) == expected); });
-        CHECK(!result.address[0] && !result.path[0]);
+        bool tryFront = true;
+        serveAdapter([&] {
+            CHECK(rootd_adapter_find(caller, ADAPTER_UNKNOWN, nullptr, &result, &tryFront) == expected);
+        });
+        CHECK(!result.address[0] && !result.path[0] && !tryFront);
     }
 
     void policy(bool expected, unsigned expectedWrites, Fault failure = Fault::None) {
@@ -154,6 +388,14 @@ struct AdapterBus : Bluez {
 int main(int argc, char **argv) {
     if (!usePrivateBus(argc, argv)) return 2;
     AdapterBus b;
+    // A Synergy-only system has no seat markers and no org.bluez owner.
+    // Let the private bus return the missing-service error itself.
+    CHECK(dbus_bus_release_name(b.bus, bluez, nullptr) == DBUS_RELEASE_NAME_REPLY_RELEASED);
+    CHECK(!dbus_bus_name_has_owner(b.caller, bluez, nullptr));
+    b.find(0);
+    CHECK(dbus_bus_request_name(b.bus, bluez, DBUS_NAME_FLAG_DO_NOT_QUEUE, nullptr) ==
+          DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER);
+    // An existing owner refusing enumeration must never look like absence.
     b.find(-1, AdapterBus::Fault::ReadDenied);
     b.find(-1, AdapterBus::Fault::BadReply);
     b.find(0);
@@ -185,7 +427,9 @@ int main(int argc, char **argv) {
     b.live(0);
     b.policy(false, 0);
     b.address = testAdapter.address;
+    b.testFront();
     b.policy(false, 0, Fault::ReplaceOwner);
     b.live(0); // The replacement returns the same address but has a different bus name.
+    b.front(0, false);
     std::puts("PASS BlueZ controller identity and service allowlist preservation");
 }

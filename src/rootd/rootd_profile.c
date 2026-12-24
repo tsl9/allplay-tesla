@@ -161,6 +161,7 @@ bool rootd_profile_start(const AllplayAdapter *adapter) {
     if (!adapter || !adapter->path[0] || !adapter->address[0]) return false;
     if (connection)
         return selected.index == adapter->index && selected.role == adapter->role &&
+               selected.native_bcm == adapter->native_bcm && selected.direct_qca == adapter->direct_qca &&
                !strcmp(selected.path, adapter->path) && !strcmp(selected.address, adapter->address) &&
                (!adapter->owner[0] || !strcmp(selected.owner, adapter->owner));
     DBusError error = DBUS_ERROR_INIT;
@@ -178,9 +179,13 @@ bool rootd_profile_start(const AllplayAdapter *adapter) {
         }
         profiles[i].registered = true;
     }
-    if (!manager_call(AGENT_MGR, "RegisterAgent", AGENT_PATH, "NoInputNoOutput")) goto fail;
-    agent_registered = true;
-    if (!manager_call(AGENT_MGR, "RequestDefaultAgent", AGENT_PATH, NULL)) goto fail;
+    // The direct UART front stacks own phone pairing and confirmation.
+    // Register the iAP profiles without replacing the vehicle's agent.
+    if (!allplay_native_pairing(&selected)) {
+        if (!manager_call(AGENT_MGR, "RegisterAgent", AGENT_PATH, "NoInputNoOutput")) goto fail;
+        agent_registered = true;
+        if (!manager_call(AGENT_MGR, "RequestDefaultAgent", AGENT_PATH, NULL)) goto fail;
+    }
     rootd_pairing_start(connection, selected.owner, &selected);
     rootd_reconnect_start(connection, selected.owner, profiles[PROFILE_COUNT - 1].registered, &selected);
     return true;
@@ -254,6 +259,8 @@ static DBusMessage *dispatch(DBusMessage *m, bool *alive) {
         return dbus_message_new_error(m, DBUS_ERROR_ACCESS_DENIED, "Only BlueZ may call this object");
     const bool release = dbus_message_has_member(m, "Release") && dbus_message_has_signature(m, "");
     if (dbus_message_has_interface(m, BLUEZ ".Agent1") && dbus_message_has_path(m, AGENT_PATH)) {
+        if (!agent_registered)
+            return dbus_message_new_error(m, BLUEZ ".Error.Rejected", "Agent not registered");
         if (!release) return agent_reply(m);
         *alive = agent_registered = false;
         return dbus_message_new_method_return(m);

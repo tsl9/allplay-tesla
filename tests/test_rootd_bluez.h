@@ -32,7 +32,7 @@ constexpr auto wireless = "/org/allplay/profile/iap2";
 constexpr auto carplay = "/org/allplay/profile/carplay";
 constexpr auto client = "/org/allplay/profile/phone";
 constexpr auto agentPath = "/org/allplay/agent";
-constexpr AllplayAdapter testAdapter{12, "/org/bluez/hci12", "02:00:00:AB:CD:01", ADAPTER_REAR, {}};
+constexpr AllplayAdapter testAdapter{12, "/org/bluez/hci12", "02:00:00:AB:CD:01", ADAPTER_REAR, {}, false, false};
 constexpr auto device = "/org/bluez/hci12/dev_02_00_00_00_00_01";
 
 DBusConnection *connectBus() {

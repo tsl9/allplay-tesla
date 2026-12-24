@@ -19,7 +19,7 @@
 #define MAC "02:00:00:AB:CD:01"
 #define HEADER "v2 " MAC " "
 #define DEVICE_PATH_PREFIX ADAPTER "/dev_"
-static const AllplayAdapter selected = {12, ADAPTER, MAC, ADAPTER_REAR, ":1.42"};
+static const AllplayAdapter selected = {12, ADAPTER, MAC, ADAPTER_REAR, ":1.42", false, false};
 
 static void property(DBusMessageIter *props, const char *name, const char *sig, const void *p) {
     DBusMessageIter entry, value;

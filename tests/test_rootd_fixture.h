@@ -35,7 +35,7 @@ struct Fixture {
                    const char *btMac = "02:00:00:00:00:01") const {
         const std::string key(64, '1');
         RootdIap2Config cfg{btMac, "127.0.0.1", "lab", "test-only",
-                            id.c_str(), key.c_str(), 7000, absent ? nullptr : identity.get()};
+                            id.c_str(), key.c_str(), 7000, absent ? nullptr : identity.get(), 0};
         CHECK(rootd_iap2_configure(&cfg) == !absent);
     }
 };

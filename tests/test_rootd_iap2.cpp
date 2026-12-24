@@ -78,7 +78,7 @@ struct Link {
         CHECK(!std::memcmp(bytes, "\xff\x55\x02\x00\xee\x10", 6));
     }
     void identify(const char *expected, const std::vector<uint8_t> &expectedMac,
-                  const RootdMfiIdentity* identity = nullptr) const {
+                  const RootdMfiIdentity* identity, const char* expectedIp, uint8_t channel) const {
         using namespace core::iap2;
         LinkConfig config;
         config.maxAcknowledgements = 1;
@@ -129,8 +129,6 @@ struct Link {
         CHECK(bluetooth && parseParams(bluetooth->payload.data(), bluetooth->payload.size(), &transport));
         const auto *address = findParam(transport, 3);
         CHECK(address && address->payload == expectedMac);
-        if (!identity) return;
-
         auto checkList = [&](uint16_t key, const std::vector<uint16_t>& ids) {
             const auto* p = findParam(params, key);
             CHECK(p && p->payload.size() == ids.size() * 2);
@@ -176,6 +174,30 @@ struct Link {
         }
         next(id);
         CHECK(id == 0xaa01 && phone.outputDrained());
+
+        // Decode the actual messages on this link, including the snapshot
+        // taken before the dispatcher switched to a different hotspot.
+        notify(0x5702);
+        const auto wifi = next(id);
+        CHECK(id == 0x5703);
+        const auto* wifiChannel = findParam(wifi, 4);
+        CHECK(wifiChannel && wifiChannel->payload == std::vector<uint8_t>{channel});
+        const auto* security = findParam(wifi, 3);
+        CHECK(security && security->payload == std::vector<uint8_t>{2});
+        notify(0x4300);
+        const auto start = next(id);
+        CHECK(id == 0x4301);
+        const auto* port = findParam(start, 2);
+        CHECK(port && port->payload.size() == 4 && paramU32(*port) == 7000);
+        const auto* wireless = findParam(start, 1);
+        std::vector<Param> fields;
+        CHECK(wireless && parseParams(wireless->payload.data(), wireless->payload.size(), &fields));
+        const auto* startChannel = findParam(fields, 2);
+        CHECK(startChannel && startChannel->payload == wifiChannel->payload);
+        const auto* ip = findParam(fields, 3);
+        CHECK(ip && paramString(*ip) == expectedIp);
+        const auto* startSecurity = findParam(fields, 4);
+        CHECK(startSecurity && startSecurity->payload == security->payload);
     }
 };
 
@@ -211,10 +233,13 @@ int main() {
     close(nonSocket[1]);
     blockedWriter();
     Link a(iap, "A");
-    fixture.configure("new", false, "06:AB:CD:EF:00:12");
+    const std::string publicKey(64, '1');
+    RootdIap2Config onboard{"06:AB:CD:EF:00:12", "192.168.247.1", "lab", "test-only",
+                            "new", publicKey.c_str(), 7000, fixture.identity.get(), 149};
+    CHECK(rootd_iap2_configure(&onboard));
     Link b(carplay, "A");
-    a.identify("old", {0x02, 0x11, 0x22, 0x33, 0x44, 0x55}, fixture.identity.get());
-    b.identify("new", {0x06, 0xab, 0xcd, 0xef, 0x00, 0x12});
+    a.identify("old", {0x02, 0x11, 0x22, 0x33, 0x44, 0x55}, fixture.identity.get(), "127.0.0.1", 0);
+    b.identify("new", {0x06, 0xab, 0xcd, 0xef, 0x00, 0x12}, fixture.identity.get(), "192.168.247.1", 149);
     Link c(iap, "B");
     Link d(carplay, "B");
     c.detect();

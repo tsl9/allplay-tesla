@@ -4,6 +4,11 @@
 // format 32. The viewer requests an action, QtCar publishes the actual result.
 #define ALLPLAY_REQUEST_ATOM "_ALLPLAY_REQUEST_V1"  // pending actions, in order
 #define ALLPLAY_LAYOUT_ATOM  "_ALLPLAY_LAYOUT_V1"   // [width, height, flags]
+// The viewer relays the confirmed OTA switch, never a pending request.
+#define ALLPLAY_OTA_ATOM "_ALLPLAY_OTA_V1"  // [viewer XID, enabled, boot seconds]
+#define ALLPLAY_OTA_STATUS_ATOM "_ALLPLAY_OTA_STATUS_V1" // [source, icon, mandatory, button, prompt]
+enum { ALLPLAY_OTA_UNKNOWN, ALLPLAY_OTA_OFF, ALLPLAY_OTA_ROOTD, ALLPLAY_OTA_VIEWER };
+enum { ALLPLAY_OTA_NATIVE, ALLPLAY_OTA_MISSING, ALLPLAY_OTA_HIDDEN, ALLPLAY_OTA_VISIBLE };
 // These preferences survive either process restarting on this display.
 #define ALLPLAY_LAST_LAYOUT_ATOM "_ALLPLAY_LAST_LAYOUT_V1" // 1 right, 2 full
 #define ALLPLAY_RESTORE_ATOM "_ALLPLAY_RESTORE_V1" // [auto restore on entry, delay in seconds]

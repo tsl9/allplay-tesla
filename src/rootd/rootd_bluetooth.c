@@ -46,7 +46,10 @@ bool rootd_bluetooth_start(const AllplayAdapter *adapter) {
     }
     joinable = true;
     registered = *adapter;
-    fputs("allplay-rootd: Bluetooth profiles and agent ready (in-process)\n", stderr);
+    if (allplay_native_pairing(adapter))
+        fputs("allplay-rootd: Bluetooth profiles ready, leaving pairing to the native front stack\n", stderr);
+    else
+        fputs("allplay-rootd: Bluetooth profiles and agent ready (in-process)\n", stderr);
     return true;
 }
 

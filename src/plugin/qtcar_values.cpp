@@ -14,6 +14,11 @@ public:
     QVariant variant() const;
 };
 class BoolDataValueHolder;
+template<> class TypedDataValue<BoolDataValueHolder> {
+public:
+    QVariant variant() const;
+    void setValue(const bool &);
+};
 class ShiftStateDataValueDataHolder;
 class AutopilotHandsOnStateDataValueDataHolder;
 class ADDWSystemStatusDataValueDataHolder;
@@ -39,6 +44,27 @@ QObject *findQtCarValue(const char *name) {
     auto *value = DataValueManager::instance()->findValue(QString::fromLatin1(name));
     if (!value) value = static_cast<QObject *>(dlsym(RTLD_DEFAULT, name));
     return value;
+}
+
+void UpdatePromptSuppression::flagChanged(QObject *sender) {
+    // QtCar may clear and then set the flag itself before the next poll.
+    if (sender && sender == owned.data() && !read<BoolDataValueHolder>(sender).toBool())
+        owned = nullptr;
+}
+
+void UpdatePromptSuppression::sync(bool enabled) {
+    if (!enabled && !owned) return;
+    auto *flag = findQtCarValue(key);
+    if (!flag || !flag->inherits("BoolDataValue") || (!enabled && flag != owned.data())) return;
+    auto *value = reinterpret_cast<TypedDataValue<BoolDataValueHolder> *>(flag);
+    const QVariant current = value->variant();
+    if (current.type() != QVariant::Bool) return;
+    if (!enabled) owned = nullptr;
+    if (current.toBool() == enabled) return;
+    // The host can reset this flag when it stages a new version. A flag
+    // that was already set before we enabled blocking belongs to QtCar.
+    if (enabled) owned = flag;
+    value->setValue(enabled);
 }
 
 QVariant readQtCarValue(const char *name, const char **issue) {

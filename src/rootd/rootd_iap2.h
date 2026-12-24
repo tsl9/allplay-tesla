@@ -17,6 +17,7 @@ typedef struct {
     const char *bt_mac, *ip, *ssid, *passphrase, *device_id, *public_key_hex;
     uint16_t port;
     const RootdMfiIdentity *identity; // daemon-owned, survives all workers
+    uint8_t channel; // active AP primary channel, 0 when managed by the TCU
 } RootdIap2Config;
 
 bool rootd_iap2_configure(const RootdIap2Config *config);

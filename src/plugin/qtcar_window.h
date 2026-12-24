@@ -6,6 +6,7 @@
 // Declarations shared by the native QtCar adapter translation units. These
 // are handles to host objects. Do not reproduce or access any data members.
 enum TouchGesture : int { PairTouches = 1 };
+class DataValue;
 class DisplayView {
 public:
     DisplayView(DisplayView *, const char *);
@@ -22,6 +23,8 @@ public:
     DisplayView *getNextSibling();
     DisplayView *getPreviousSibling();
     bool isVisible(DisplayView *);
+    bool isChildOf(DisplayView *) const;
+    DataValue *valueSource();
     bool isInFrontOf(const DisplayView *) const;
     void raise(DisplayView *);
     void lower(DisplayView *);

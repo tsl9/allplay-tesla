@@ -14,7 +14,13 @@ typedef struct {
     char address[18];
     AdapterRole role;
     char owner[256];
+    bool native_bcm;
+    bool direct_qca; // bluez-qca on a local UART, distinct from bluez-tcu.
 } AllplayAdapter;
+
+static inline bool allplay_native_pairing(const AllplayAdapter *a) {
+    return a && a->role == ADAPTER_FRONT && (a->native_bcm || a->direct_qca);
+}
 
 #ifdef __cplusplus
 extern "C" {

@@ -274,10 +274,9 @@ bool settings_scroll(AllPlaySettings *s, int w, int h, int delta_pixels) {
 
 static bool can_discover(const AllPlaySettings *s) {
     if (!s->bluetooth.on || s->bluetooth.pending || s->bluetooth.unknown ||
-        s->bluetooth.wait_until || s->radios.hci < 0 || s->radios.role != ADAPTER_REAR ||
-        !s->devices_available) return false;
-    // CarPlay reconnect readiness also depends on Wi-Fi. Discovery needs
-    // only the idle rear Bluetooth controller.
+        s->bluetooth.wait_until || s->radios.hci < 0 || !s->devices_available ||
+        (s->radios.role != ADAPTER_FRONT && s->radios.role != ADAPTER_REAR)) return false;
+    // Either selected controller can discover phones while idle, even with Wi-Fi off.
     for (size_t i = 0; i < s->devices.count; ++i)
         if (s->devices.items[i].flags & (DEVICE_ACTIVE | DEVICE_CONNECTING | DEVICE_REMOVING))
             return false;

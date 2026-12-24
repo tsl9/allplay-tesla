@@ -95,10 +95,20 @@ public:
         config.cancel = &cancelled_;
         worker_ = std::thread([this, cfg = std::move(config)]() mutable {
             try {
+                const auto channel = cfg.channel;
+                const auto port = cfg.airPlayPort;
+                const auto ip = cfg.ipAddresses.front();
+                const auto security = cfg.securityType;
                 core::iap2::WirelessTrigger trigger(this, std::move(cfg));
-                trigger.setStageCb([](core::iap2::TriggerStage stage) {
+                trigger.setStageCb([channel, port, ip, security](core::iap2::TriggerStage stage) {
                     std::fprintf(stderr, "allplay-rootd: iAP2 stage=%d%s\n", int(stage),
                         stage == core::iap2::TriggerStage::Authenticated ? " MFi accepted by phone" : "");
+                    if (stage == core::iap2::TriggerStage::WifiConfigSent)
+                        std::fprintf(stderr, "allplay-rootd: iAP2 0x5703 channel=%d security=%d\n",
+                                     channel, security);
+                    if (stage == core::iap2::TriggerStage::StartSessionSent)
+                        std::fprintf(stderr, "allplay-rootd: iAP2 0x4301 endpoint=%s:%u channel=%d security=%d\n",
+                                     ip.c_str(), unsigned(port), channel, security);
                 });
                 if (!trigger.run() && !cancelled_)
                     std::fputs("allplay-rootd: iAP2 ended before handoff\n", stderr);
@@ -137,6 +147,7 @@ bool rootd_iap2_configure(const RootdIap2Config *cfg) {
         next->btMac = cfg->bt_mac;
         next->ipAddresses = {cfg->ip};
         next->airPlayPort = cfg->port;
+        next->channel = cfg->channel;
         next->ssid = cfg->ssid;
         next->passphrase = cfg->passphrase;
         next->securityType = 2;

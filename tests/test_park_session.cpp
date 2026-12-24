@@ -3,6 +3,7 @@
 #include "park_proxy.h"
 #include "airplay/info.h"
 #include "airplay/event_channel.h"
+#include "airplay/session.h"
 #include "crypto/hkdf.h"
 
 #include <atomic>
@@ -154,6 +155,42 @@ struct Video final : allplay::ParkVideo {
 std::string uuid(const NodePtr& parent, const char* key) {
     return strOf(dictGet(dictGet(parent, key), "uuid"));
 }
+
+void checkProjectionOnly(const std::shared_ptr<Video>& video) {
+    using namespace core::airplay;
+    DeviceInfo device;
+    device.splitWidth = 800;
+    device.splitHeight = 600;
+    SessionConfig cfg;
+    cfg.parkVideo = video;
+    cfg.info = &device;
+    Session session(cfg);
+    auto request = [&](const char* method, const Ptr& body = {}) {
+        RtspRequest req;
+        req.method = method;
+        req.uri = req.method == "GET" ? "/info" : "/";
+        if (body) req.body = serialize(body);
+        const auto reply = session.handle(req);
+        CHECK(reply.status == 200);
+        return reply.body;
+    };
+    const auto full = buildInfoPlist(device, allplay::ParkProtocol(video).info(device));
+    const auto projection = buildInfoPlist(device);
+    CHECK(full != projection && request("GET") == full);
+    // This phone uses projection but does not negotiate parked video.
+    request("SETUP", dict({{"features", array({str("viewAreas"), str("iAPChannel")})}}));
+    CHECK(request("GET") == projection);
+    request("RECORD");
+    request("SETUP", dict({{"streams", array({})}}));
+    request("TEARDOWN", dict({{"streams", array({})}}));
+    CHECK(request("GET") == projection);
+    request("TEARDOWN", dict({}));
+    CHECK(request("GET") == full);
+    request("SETUP", dict({}));
+    CHECK(request("GET") == projection);
+    session.markDisconnected();
+    CHECK(request("GET") == full);
+}
 } // namespace
 
 int main() {
@@ -162,6 +199,7 @@ int main() {
     core::airplay::EventChannel events(std::make_unique<Listener>(phone), fixture, 800, 600);
     auto video = std::make_shared<Video>();
     video->createProxy = allplay::ParkProxy::create;
+    checkProjectionOnly(video);
     allplay::ParkProtocol park(video);
     core::airplay::DeviceInfo device;
     auto infoBytes = core::airplay::buildInfoPlist(device, park.info(device));
@@ -175,6 +213,7 @@ int main() {
     peer.address[15] = 2;
     peer.scope = 4;
     CHECK(park.begin(decode(array({str("videoPlayback")})), &events, peer));
+    CHECK(core::airplay::buildInfoPlist(device, park.info(device)) == infoBytes);
     phone.status(true, "idle");
 
     auto setup = [&](uint64_t connection) {

@@ -18,10 +18,10 @@ include("${PROJECT_SOURCE_DIR}/cmake/QtCarBuildIds.cmake")
 # Qt symbols are resolved by the host at load time.
 add_library(AllPlayView MODULE carplay_qtcar.cpp layout_controller.cpp
     qtcar_layers.cpp qtcar_inputs.cpp qtcar_values.cpp steering_controls.cpp
-    ../common/vehicle_link.cpp ../common/vehicle_bus.cpp)
-target_include_directories(AllPlayView PRIVATE ../common)
+    ../common/vehicle_link.cpp ../common/vehicle_bus.cpp ../rootd/rootd_state.c)
+target_include_directories(AllPlayView PRIVATE ../common ../rootd)
 target_include_directories(AllPlayView SYSTEM PRIVATE "${QT4_INCLUDE}" "${QT4_INCLUDE}/QtCore")
-target_compile_definitions(AllPlayView PRIVATE ALLPLAY_QTCAR_NATIVE)
+target_compile_definitions(AllPlayView PRIVATE ALLPLAY_QTCAR_NATIVE DEVICES_VIEW_ONLY)
 target_compile_options(AllPlayView PRIVATE -Wall -Wextra -Wpedantic)
 target_link_options(AllPlayView PRIVATE -Wl,-z,relro,-z,now)
 target_link_libraries(AllPlayView PRIVATE qtcar_layout qtcar_build_ids ${CMAKE_DL_LIBS}
@@ -30,7 +30,7 @@ target_link_libraries(AllPlayView PRIVATE qtcar_layout qtcar_build_ids ${CMAKE_D
 set(app_dir "apps/AllPlayView")
 set(assets "${PROJECT_SOURCE_DIR}/assets")
 set(ALLPLAY_ICON_PNG "${assets}/allplay.png" CACHE FILEPATH "180x180 AllPlayView icon")
-set_target_properties(AllPlayView PROPERTIES CXX_VISIBILITY_PRESET hidden
+set_target_properties(AllPlayView PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN YES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${app_dir}")
 configure_file("${assets}/app.conf" "${CMAKE_BINARY_DIR}/${app_dir}/app.conf" COPYONLY)
 configure_file("${ALLPLAY_ICON_PNG}" "${CMAKE_BINARY_DIR}/${app_dir}/allplay.png" COPYONLY)
