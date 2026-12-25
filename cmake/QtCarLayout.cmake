@@ -15,7 +15,7 @@ function(allplay_layout_field name expected)
 endfunction()
 
 add_library(qtcar_layout INTERFACE)
-set(profile "${CMAKE_CURRENT_LIST_DIR}/qtcar.layout")
+set(profile "${ALLPLAY_UI_PROFILE_DIR}/qtcar.layout")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${profile}")
 file(STRINGS "${profile}" fields)
 foreach(field IN LISTS fields)

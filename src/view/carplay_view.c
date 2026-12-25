@@ -83,7 +83,7 @@ typedef struct {
     StatsHud hud;
     ParkOverlay park;
     bool pacing_off;
-    Atom layout_atom, request_atom, touch_atom, restore_atom;
+    Atom layout_atom, request_atom, touch_atom, restore_atom, geofence_atom;
     Atom ota_atom, ota_status_atom;
     int64_t next_ota_read;
     unsigned long ota_report[3];
@@ -838,12 +838,19 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         }
         const bool auto_restore = v->settings.auto_restore;
         const unsigned seconds = v->settings.restore_seconds;
+        const bool geofence = v->settings.geofence;
         settings_activate(&v->settings, hit);
         if (v->restore_atom && (auto_restore != v->settings.auto_restore ||
                                 seconds != v->settings.restore_seconds)) {
             const unsigned long values[] = {v->settings.auto_restore, v->settings.restore_seconds};
             XChangeProperty(v->d, DefaultRootWindow(v->d), v->restore_atom, XA_CARDINAL,
                             32, PropModeReplace, (const unsigned char *)values, 2);
+            XFlush(v->d);
+        }
+        if (v->geofence_atom && geofence != v->settings.geofence) {
+            const unsigned long value = v->settings.geofence;
+            XChangeProperty(v->d, DefaultRootWindow(v->d), v->geofence_atom, XA_CARDINAL,
+                            32, PropModeReplace, (const unsigned char *)&value, 1);
             XFlush(v->d);
         }
         update_overlay(v);
@@ -1472,6 +1479,8 @@ int main(int argc, char **argv) {
         const AllPlayRestoreSettings restore = allplay_read_restore(d, v.restore_atom);
         v.settings.auto_restore = restore.enabled;
         v.settings.restore_seconds = restore.seconds;
+        v.geofence_atom = XInternAtom(d, ALLPLAY_GEOFENCE_ATOM, False);
+        v.settings.geofence = allplay_read_geofence(d, v.geofence_atom);
     }
     XMapWindow(d, v.win);
     if (standalone || v.qtcar_native) {

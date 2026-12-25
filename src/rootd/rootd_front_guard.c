@@ -92,6 +92,30 @@ bool rootd_front_power_begin(FrontPowerGuard *g, long long now, bool safe) {
     return confirmed;
 }
 
+void rootd_front_phone_arm(FrontPhoneRetry *retry, const AllplayAdapter *a,
+                           const PairedDevices *list, bool explicit_enable, long long now) {
+    *retry = (FrontPhoneRetry){0};
+    if (a->role != ADAPTER_FRONT || allplay_native_pairing(a) || !list || list->count != 1 ||
+        strcmp(list->adapter, a->address)) return;
+    const PairedDevice *phone = &list->items[0];
+    // A repair can only restore a previously allowed phone. A fresh off -> on
+    // command can also retry a phone left blocked by an earlier service restart.
+    if (!(phone->flags & DEVICE_IAP) || (phone->flags & (DEVICE_ACTIVE | DEVICE_REMOVING)) ||
+        (!!(phone->flags & DEVICE_BLOCKED) != explicit_enable)) return;
+    strcpy(retry->adapter, a->address);
+    strcpy(retry->id, phone->id);
+    retry->expires = now + 60000;
+}
+
+bool rootd_front_phone_take(FrontPhoneRetry *retry, const AllplayAdapter *a, long long now,
+                            char id[DEVICE_ID_SIZE]) {
+    bool ok = retry->id[0] && now < retry->expires && a->role == ADAPTER_FRONT &&
+              !allplay_native_pairing(a) && !strcmp(retry->adapter, a->address);
+    if (ok) strcpy(id, retry->id);
+    *retry = (FrontPhoneRetry){0};
+    return ok;
+}
+
 void rootd_front_forget(FrontGuard *g) {
     *g = (FrontGuard){.attempts = g->attempts, .retry_after = g->retry_after,
                       .fallback = g->fallback};

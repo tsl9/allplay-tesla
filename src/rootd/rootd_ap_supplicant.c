@@ -3,11 +3,35 @@
 #include "rootd_ap_supplicant.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #define WPA "fi.w1.wpa_supplicant1"
 #define ROOT "/fi/w1/wpa_supplicant1"
 #define IFACE WPA ".Interface"
+#define LOG "allplay-rootd: onboard AP: supplicant "
+
+// A service may put arbitrary data in an error message or even its name.
+// Only report explicitly recognized names, never the remote strings.
+static const char *error_label(const DBusError *error) {
+    static const char *const known[] = {
+        DBUS_ERROR_ACCESS_DENIED, DBUS_ERROR_NO_REPLY, DBUS_ERROR_TIMEOUT,
+        DBUS_ERROR_DISCONNECTED, DBUS_ERROR_FAILED, DBUS_ERROR_NO_MEMORY,
+        DBUS_ERROR_INVALID_ARGS, DBUS_ERROR_UNKNOWN_METHOD, DBUS_ERROR_UNKNOWN_INTERFACE,
+        DBUS_ERROR_UNKNOWN_OBJECT, DBUS_ERROR_UNKNOWN_PROPERTY,
+        DBUS_ERROR_NAME_HAS_NO_OWNER, DBUS_ERROR_SERVICE_UNKNOWN,
+        WPA ".InvalidArgs", WPA ".UnknownError", WPA ".NetworkUnknown",
+        WPA ".InterfaceUnknown", WPA ".InterfaceExists",
+    };
+    for (size_t i = 0; i < sizeof known / sizeof *known; ++i)
+        if (dbus_error_has_name(error, known[i])) return known[i];
+    return "unclassified";
+}
+
+static bool step(bool ok, const char *name) {
+    if (!ok) fprintf(stderr, LOG "failed stage=%s\n", name);
+    return ok;
+}
 
 static struct {
     char owner[DBUS_MAXIMUM_NAME_LENGTH + 1], iface[128], network[160];
@@ -21,13 +45,22 @@ void rootd_ap_supplicant_forget(void) {
 // Always address the original unique owner, even during rollback. Never
 // activate a service or include profile data in logs or command arguments.
 static DBusMessage *send_call(DBusConnection *bus, DBusMessage *m, const char *signature,
-                              DBusError *error) {
+                              DBusError *error, const char *stage) {
     if (!m) return NULL;
+    DBusError local = DBUS_ERROR_INIT;
+    if (!error) error = &local;
     dbus_message_set_auto_start(m, FALSE);
     DBusMessage *reply = bus ? dbus_connection_send_with_reply_and_block(bus, m, 1200, error) : NULL;
+    if (!reply && !(dbus_message_has_member(m, "GetInterface") &&
+                    dbus_error_has_name(error, WPA ".InterfaceUnknown")) &&
+                  !(dbus_message_has_member(m, "CreateInterface") &&
+                    dbus_error_has_name(error, WPA ".InterfaceExists")))
+        fprintf(stderr, LOG "failed stage=%s error=%s\n", stage, error_label(error));
+    dbus_error_free(&local);
     if (reply && (dbus_message_get_type(reply) != DBUS_MESSAGE_TYPE_METHOD_RETURN ||
                   !dbus_message_has_sender(reply, dbus_message_get_destination(m)) ||
                   !dbus_message_has_signature(reply, signature))) {
+        fprintf(stderr, LOG "failed stage=%s invalid-reply\n", stage);
         dbus_message_unref(reply);
         reply = NULL;
     }
@@ -54,7 +87,7 @@ static bool service_owner(DBusConnection *bus, char *out) {
         dbus_message_unref(m);
         return false;
     }
-    return read_name(send_call(bus, m, "s", NULL), DBUS_TYPE_STRING, out, sizeof ap.owner)
+    return read_name(send_call(bus, m, "s", NULL, "GetNameOwner"), DBUS_TYPE_STRING, out, sizeof ap.owner)
         && out[0] == ':';
 }
 
@@ -67,7 +100,7 @@ static bool path_action(DBusConnection *bus, const char *method, const char *pat
         dbus_message_unref(m);
         return false;
     }
-    DBusMessage *reply = send_call(bus, m, "", NULL);
+    DBusMessage *reply = send_call(bus, m, "", NULL, method);
     if (!reply) return false;
     dbus_message_unref(reply);
     return true;
@@ -95,7 +128,7 @@ static int lookup(DBusConnection *bus, char *path) {
         return -1;
     }
     DBusError error = DBUS_ERROR_INIT;
-    DBusMessage *reply = send_call(bus, m, "o", &error);
+    DBusMessage *reply = send_call(bus, m, "o", &error, "GetInterface");
     bool missing = dbus_error_has_name(&error, WPA ".InterfaceUnknown");
     dbus_error_free(&error);
     return read_name(reply, DBUS_TYPE_OBJECT_PATH, path, sizeof ap.iface) ? 1 : missing ? 0 : -1;
@@ -119,7 +152,7 @@ static bool create(DBusConnection *bus, const char *ssid, const char *password, 
     }
     if (!dbus_message_iter_close_container(&args, &dict)) goto failure;
     DBusError error = DBUS_ERROR_INIT;
-    DBusMessage *reply = send_call(bus, m, "o", &error);
+    DBusMessage *reply = send_call(bus, m, "o", &error, ssid ? "AddNetwork" : "CreateInterface");
     bool exists = dbus_error_has_name(&error, WPA ".InterfaceExists");
     dbus_error_free(&error);
     if (!ssid) {
@@ -145,7 +178,7 @@ static DBusMessage *property(DBusConnection *bus, const char *key, DBusMessageIt
         dbus_message_unref(m);
         return NULL;
     }
-    DBusMessage *reply = send_call(bus, m, "v", NULL);
+    DBusMessage *reply = send_call(bus, m, "v", NULL, key);
     if (reply) {
         DBusMessageIter args;
         dbus_message_iter_init(reply, &args);
@@ -201,14 +234,14 @@ static int current(DBusConnection *bus) {
 
 bool rootd_ap_supplicant_stop(DBusConnection *bus) {
     int same = ap.iface[0] ? current(bus) : 0;
-    if (same < 0) return false;
+    if (!step(same >= 0, "stop-identity")) return false;
     if (same) {
         int flags = networks(bus);
-        if (flags < 0) return false;
+        if (!step(flags >= 0, "stop-profiles")) return false;
         if ((flags & OWN) && !path_action(bus, "RemoveNetwork", ap.network)) return false;
         ap.network[0] = 0;
         if (ap.created && !(flags & OTHER)) {
-            if (current(bus) != 1 || networks(bus) != EMPTY ||
+            if (!step(current(bus) == 1, "remove-identity") || !step(networks(bus) == EMPTY, "remove-empty") ||
                 !path_action(bus, "RemoveInterface", ap.iface)) return false;
         }
     }
@@ -221,13 +254,14 @@ bool rootd_ap_supplicant_start(DBusConnection *bus, const char *ssid, const char
     if (!bus || ap.iface[0] || !ssid || !*ssid || strlen(ssid) > 32 ||
         !password || strlen(password) < 8 || strlen(password) > 63 ||
         !dbus_validate_utf8(ssid, NULL) || !dbus_validate_utf8(password, NULL) ||
-        !frequency || frequency > INT32_MAX || !service_owner(bus, ap.owner)) return false;
+        !frequency || frequency > INT32_MAX) return step(false, "preflight");
+    if (!step(service_owner(bus, ap.owner), "owner")) return false;
     int found = lookup(bus, ap.iface);
-    if (found < 0 || (!found && !create(bus, NULL, NULL, 0)) ||
-        current(bus) != 1 || networks(bus) != EMPTY ||
-        !create(bus, ssid, password, (int32_t)frequency) ||
-        current(bus) != 1 || networks(bus) != OWN ||
-        !path_action(bus, "SelectNetwork", ap.network)) {
+    if (!step(found >= 0, "lookup") || (!found && !step(create(bus, NULL, NULL, 0), "create")) ||
+        !step(current(bus) == 1, "before-add-identity") || !step(networks(bus) == EMPTY, "before-add-empty") ||
+        !step(create(bus, ssid, password, (int32_t)frequency), "add") ||
+        !step(current(bus) == 1, "after-add-identity") || !step(networks(bus) == OWN, "after-add-only-own") ||
+        !step(path_action(bus, "SelectNetwork", ap.network), "select")) {
         rootd_ap_supplicant_stop(bus);
         return false;
     }

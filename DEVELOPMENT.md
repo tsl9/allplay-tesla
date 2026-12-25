@@ -4,6 +4,99 @@
 
 编译和单元测试都可以在本地完成，不需要连接车辆或手机。
 
+## 2026.2.11 已注册界面
+
+用于已经注册 AllPlayView 且已有 BlueZ 和接收器身份的宿主。该配置只打包运行程序、界面模块、资源及匹配文件，不包含身份文件、系统启动器或注册工具。使用独立的构建目录和空的安装目录，避免混入其他固件的产物。以下命令在 Linux x86-64 构建环境中执行。
+
+```sh
+QT4_INCLUDE=/path/to/qt4 ./scripts/build.sh --native --test --build-dir hosted-2026.2.11 \
+    -DALLPLAY_QTCAR_PROFILE=2026.2.11
+cmake --install build/hosted-2026.2.11 --prefix "$PWD/build/hosted-2026.2.11/package/allplay-tesla"
+```
+
+需要包含 AppBox 启动器注入的完整包时，改用 `-DALLPLAY_QTCAR_PROFILE=2026.2.11-full`。它使用同一组
+2026.2.11 Build ID、布局和 [AppBox 偏移](cmake/2026.2.11/qtcar.appbox)，启用 2026.2.11 的条件编译，
+并同时安装 `inject/` 与 `restart_media.sh`。宿主已负责应用注册时仍用 `2026.2.11`，该配置不构建注入。
+
+- [布局](cmake/2026.2.11/qtcar.layout)中的 `0x900` 是视图对象字节数。保留外部图层、XDamage 刷新和宿主分屏布局，`1180×1020` 是该设备的实测分屏尺寸。先核对 [三个 Build ID](cmake/2026.2.11/qtcar.buildids)，不匹配时停止加载。反射无法验证对象大小或字段偏移。
+- Qt 4 在对象所属线程查找公开的无参布尔槽或可调用方法，然后尝试已声明的可读布尔属性。控制面板使用 `isControlsPanelOpen()` / `controlsPanelOpen`，语音卡片使用 `voiceCardsVisible()` / `voiceCardsVisible`。缺少前者时按图标状态恢复按钮。后者缺失或返回假时继续检查可见子卡片，覆盖退场动画。图标来自 `app.conf`，可选 ADDW 数据缺失时保持未知，更新提示开关取自查看器。
+- `hosted-ui` 检查模块入口、Build ID、缺失符号和后端依赖。构建时追加 `-DALLPLAY_TEST_QTCORE=/path/to/libQtCore.so.4` 可用 Linux Qt 4.8.7 运行 `qtcar-optional`，覆盖方法、属性、假值、错误类型、信号和跨线程访问。该库只用于测试。
+- 更新前备份原程序和模块，保留身份及配对数据。独立验证接收器 `--check`、热点实际信道、客户端关联、7000 端口会话和连续出帧。只有宿主正常加载新模块后才能验收分屏、语音卡片和控制面板回退。出现不兼容时保留原已注册界面，恢复上次可用的服务版本。
+
+### 全屏按钮置灰诊断
+
+在 QtCar 的界面日志中筛选 `[AllPlayExpand]`。先核对诊断插件确实已加载，再观察应用进入前台、窗口展开完成后的记录。启动时的 `active=0` 只表示当时未获得前台。界面状态或拦截原因变化时会单独记录，即使宽高和布局位未变。前台持续置灰时每 15 秒重报一次。诊断复用布局策略已有的一次采样，不额外查询车辆数据，不打印原始挡位值、速度或原始告警值。
+
+- `firstBlock` 是 `canExpand()` 按原顺序遇到的第一个拦截条件。`inactive` 表示前台对象不匹配，结合 `otherApp` 区分没有前台对象和另一个应用。`overlay`、`covered`、`appNotAllowed` 分别对应弹层占用、窗口被遮挡和宿主不允许显示。`needsCluster` 和 `fullWidthGear` 是通过右侧窗口检查后的两个条件。`settled` 影响执行展开请求的时间，不参与按钮可用性判断。
+- `candidate` 是此次计算的布局位，`previous` 是上次发布值，`effective` 是本次发布或保留的值。若 `canExpand=1` 但 `button=disabled`，检查 `delivery` 是否在等尺寸变化、尺寸无效，或布局保留了宽屏视频。对照显示进程 `[AllPlayLayer] viewer=layout` 确认实际收到了哪次发布。开启双指触控时常见值为 9（置灰）、11（可以展开）、15（可以收窄）。
+
+#### 2026.2.11 的 currentGear() 兼容性
+
+原先合并为 `firstBlock=canShowRight` 的三条路径现在分别记录。仅当这三项之一拦截时，才追加三个判断结果、`currentGear` 解析路径和 Qt 类型信息。
+
+- `reversing` 表示布局策略内部保留的标志。`update()` 通常先设置它，再计算布局位，所以它可能与 `gearReverse=1` 同时出现。
+- `gearUnknown` 表示本次解析无法识别。若同时看到 `reversing=1 gearUnknown=1`，策略会保留已有标志。应先查本次解析失败的原因，不能只凭 `firstBlock=reversing` 认定标志异常。
+- `gearReverse` 表示本次解析命中对应分支。结合下表区分宿主函数直接返回与枚举映射。
+
+| `currentGear` | 解释 |
+|---|---|
+| `isGearValidFalse` | 宿主对待提交数据的有效性检查未通过，插件在调用 `VAPI_shiftState.variant()` 前返回 `Unknown` |
+| `isGearReverseTrue` | 宿主辅助函数提前返回，未进入枚举转换 |
+| `invalidVariant` | `VAPI_shiftState.variant()` 返回无效的 QVariant |
+| `toIntFailed` | QVariant 有效，但 `toInt(&ok)` 未成功，优先核对 Qt 类型和空值标志 |
+| `unmappedCode` | 已转成整数，但未匹配已有的 1–4 映射。先排除空值和未就绪的占位值 |
+| `mapped` | 按已有枚举表解析成功，仍需独立依据确认该固件的枚举含义 |
+
+`qtTypeId`、`qtType` 和 `qtNull` 分别表示 Qt 元类型编号、类型名和空值标志。提前返回时分别为 `-1`、`notRead` 和 `-1`。解析路径、类型或空值标志变化会立即重记，即使 `firstBlock` 和 `flags` 均未改变。用 `ctest -R '^allplay-layout$' --output-on-failure` 验证模拟输入下的原因切换、标志保留、日志节流和按钮恢复。
+
+**2026.2.11 静态核对结果**
+
+对照 [QtCarGUI 的 Build ID](cmake/2026.2.11/qtcar.buildids)、QtCarVAPI（`88ce43a869be5959ccacdcb2ffaf435c6f428855`）和 QtCarUtils（`9d73c1c7cbec1f6133598cd61f950f82f9dc6561`）。QtCarGUI 和 QtCarVAPI 均导出无参的 `VehicleUtils::isGearValid()`，两份实现引用同一符号 `VAPI_shiftState`。与参考固件 2026.26.200.11 相比，以下判断和提交语义一致。
+
+- `isGearValid()` 检查 `pendingVariant()` 对应的待提交数据。有效标记未置位，或该标记已置位但枚举值为 `0`（Invalid）或 `5`（SNA），都会返回假。仅凭 `isGearValidFalse` 无法区分这三种情况。
+- 用 QtCarVAPI 的 `ShiftStateDataValue::toStringNoLock()` 核对其引用的 `ShiftStateNameMap`，其中 1–4 依次对应 P、R、N、D，与插件现有映射一致。同库的 `PM_shiftState_map` 将 SNA 编为 7，不能用它解释这个函数的比较值。
+- `isGearReverse()` 和 `variant()` 读取已提交数据。提交时宿主将待提交的值和有效标记分别更新到当前数据。两者在提交前可能不同。`qtType=notRead` 只描述插件跳过了 QVariant 转换。
+- 2026.2.11 和参考版的 `commitPendingValidNoLock()` 都会复制有效标记。正常提交清除的是变更标记，待提交有效标记仍保留。没有证据表明更改定时器间隔能解决持续拒绝。
+- 兼容时保留宿主有效性检查。检查失败就沿用 `Unknown`，在下次正常布局刷新时重新判断。不要用可能过期的已提交值或上次成功结果放行全屏。仅在出现 `toIntFailed` 或 `unmappedCode` 时排查转换和枚举映射。
+
+**2026.2.11 的原厂界面和布局通知**
+
+- `TypedDataValue<ShiftStateDataValueDataHolder>::doSetValueNoLock()` 接收 QVariant。无效输入或整数转换失败可进入 `setInvalidNoLock()`。正常变更经 `DataValueManager` 立即处理或排队处理。需要通知时先提交，再由 `ShiftStateDataValue::broadcastChange()` 依次发出通用和类型专用信号。仅凭本地库无法确定上游是否发来了有效数据。
+- `GearLabelsView` 初始化时通过 `dvConnect()` 订阅 `VAPI_shiftState`，首次刷新及后续 `shiftStateChanged()` 读取已提交的有效标记和值，用于绘制标签。`VehicleUtils::gearConnect()` 也通过 `dvConnect()` 连接同一对象。标签能显示不能证明全屏条件已满足。
+- 原厂 `CorianderAppView::fullScreenRequested()` 检查全屏配置，必要时调用 `isCarParked(false, false)`。这个调用在有效标记缺失时也可能返回真，不能代替有效性检查。`updateAvailability()` 设置最大化许可，`shouldBeFullScreen()` 还检查窗口能力。`appIsAllowed()` 只代表应用许可。
+
+**运行时选择布局通知**
+
+- 所有构建配置都在绑定窗口时调用 Qt 4 的 `indexOfSignal()`，逐个尝试连接。窗口、应用许可和挡位通知各自独立，均无需 `ALLPLAY_QTCAR_2026_2_11`。宿主的 Build ID 校验和对象布局仍使用对应构建配置。
+- 窗口优先保留 `appStateChanged(State)`，缺失或连接失败再试 `appVisibleStateChanged(AppVisibleState)`。本地 2026.26.200.11 同时声明这两个信号，2026.2.11 只声明后者。两版都提供 `appIsAllowedChanged(CorianderAppView*)`。启动日志中的 `visibility` 记录选中的签名，`permissionSignal` 表示许可通知是否接通。原来的 `window signals=0` 能解释缺少窗口通知，无法解释持续的 `isGearValidFalse`。
+- 仅当类型及对象地址均与布局读取源相符时，优先订阅 `valueChanged(DataValue*)`，连接失败再试 `ShiftStateDataValueChanged(ShiftStateDataValue*)`。启动日志的 `shiftSignal` 记录选中的签名，`poll` 表示仅靠轮询。通知只触发下一轮 Qt 事件中的合并刷新。首次绑定当轮照常判定，100 毫秒轮询仍保留。
+
+**定位 `shiftSignal=poll`**
+
+绑定时在 `layout controller ready` 后输出一条 `[AllPlayShift]`。从左到右查找第一个失败项。`skipped` 表示未执行，常见于前置检查失败或首选信号已连接。
+
+| 字段 | 含义 |
+|---|---|
+| `shiftLookup` | `registry` 表示管理器查到对象，`symbol` 表示用导出符号找到，`missing` 表示两者都未找到 |
+| `shiftAddress` | `match` / `mismatch` 表示对象是否与插件引用的 `VAPI_shiftState` 相同。地址不同时停止检查，不打印指针 |
+| `shiftType` | 用 `inherits("ShiftStateDataValue")` 判断，结果为 `match` 或 `mismatch`。实际 Qt 类名见 `qtClass` |
+| `shiftConnect` | `connected` 表示已连接，`missing` 表示两种签名均不存在，`rejected` 表示至少一种签名存在但没有连接成功。`generic` 和 `typed` 分别记录两次尝试 |
+
+`shiftProvider` 和 `validityProvider` 通过 `dladdr` 记录插件引用的数据对象与有效性函数所在模块的文件名。2.11 数据对象由 QtCarVAPI 定义，函数可能来自 QtCarGUI 或 QtCarVAPI，两者分属不同库也符合预期。诊断不读取数据值，不额外调用有效性函数。
+
+本地旧插件样本（SHA-256 前缀 `c243b0ea7a7b`）查找对象后丢弃了返回值，订阅路径被优化掉，日志固定为 `poll`。原声明把宿主全局对象描述成仅声明方法的空类，可能导致编译器排除其地址与 QObject 指针相同的分支。现在对宿主对象使用 `ShiftStateDataValue` 前向声明，只在既有 `variant()` 调用处使用方法声明。样本仍直接调用 `isGearValid()` 并测试返回值，订阅失败无法解释持续的 `isGearValidFalse`。
+
+提供测试用 QtCore 库后，各配置均可用 `qtcar-optional` 检查对象缺失、地址和类型不符、签名缺失、连接失败及独立回退。2.11 的 `hosted-ui` 检查优化后的插件仍保留类型专用信号签名。用 `allplay-layout` 检查未知值保持置灰、有效输入恢复及其他限制。签名保留不能证明运行时已连接，连接成功也不能证明有效性检查通过。
+
+### X11 全屏请求和窗口就绪时序
+
+- 插件首次绑定和每次 100 毫秒布局定时器触发时，主动读取根窗口的 `_ALLPLAY_REQUEST_V1`。收到属性通知时仍立即调度处理。其他界面信号触发的刷新在没有请求通知时跳过读取。所有配置共用这条路径，无需判断固件版本。
+- 使用一次 `XGetWindowProperty` 读取并删除有效队列，按写入顺序处理展开和收窄，迟到的通知不会重放同一批请求。首次绑定也按此处理，避免直接删除加载期间已到达的请求。协议没有发送时间，无法从属性区分上个实例遗留的请求。每条命令都要通过当前布局检查。
+- 当应用在前台、窗口仍窄、尚未呈现且 `canExpand()` 已通过，只有窗口动画尚未完成时才记录 `legacyFullRequested`。窗口就绪后重新校验并走正常呈现流程。后续由已有的 `wantWide` 保持全屏意图，实际宽度仍以内容窗口为准。暂存请求不写入上次布局。
+- 收窄、失焦、遮挡、相机、告警、无效挡位或其他全屏条件失效都会取消等待。等待上限沿用布局恢复的 10 秒，从插件收到请求时起算。仅当 AllPlay 位于前台且允许显示时，布局策略才把无法识别的挡位临时按 P 计算；倒车、摄像头、司机警示、遮挡等独立阻止项仍按原顺序先拦截。
+
+查看 `[AllPlayRequest]`，`source=notify` 表示收到了属性通知，`source=poll` 表示主动读取发现队列。`legacyFullRequested=1` 表示等窗口就绪，`present=1` 表示策略发出呈现动作。实际结果需对照 `[AllPlayLayer]`。`allplay-layout` 覆盖提前点击、取消、超时及阻止条件。隔离的 QtCar 测试在绑定前写入展开和收窄，核对无通知时也只按顺序处理一次。
+
 ## 构建环境
 
 目标平台为 Linux x86-64，参考固件为 QtCar 2026.26.200.11。
@@ -156,7 +249,7 @@ allplay-tesla/
 
 1. 写 `/run/allplay/bt-type`，把 `/usr/bin/bt-type` bind mount 到它。先给替换文件添加 XPin exception；若 exception 导入失败或仍被 XPin 拒绝，再临时写 `/sys/kernel/security/xpin/enforce=0`。随后确认 `/usr/bin/bt-type` 确实返回目标分支（`bluez-tcu` 或 `bluez-qca`），不会在脚本仍不可执行时重启 `btd`；旧脚本曾由此误入 `stack-lgit`。再次导入已存在的例外会返回 `EINPROGRESS`，按已放行处理。
 2. TCU 只把 `/usr/bin/btattach`、`/usr/bin/bt-power-tcu`、`/usr/bin/bttcuctl`、`/usr/bin/bt-reset` 的 AppArmor profile 加载为 complain。直连 QCA 使用原厂 `bluez-qca` 对应的 AppArmor profile，实测无需改 complain。不要替换 `btd`、`bluetoothd`、`btd-helper` 或 `obexd` 的 profile：实车确认清空 `btd` profile 后它无法连接系统 D-Bus，日志会出现 `Not connected to DBus`。
-3. 仅在原厂栈为 `qca-tcu` 或 `qca`、对应串口和服务齐全、车载固件目标明确时切换。先确认 P 挡、零车速和原厂前排空闲，停止前排 `btd` 并保护 Synergy 配对库，再启动 BlueZ。直连 QCA 在启动 `btd` 前还要调用 `bt-power cycle`：`bluez-qca` 的 `btattach -P qca2` 会自行重新下载补丁和 NVM，不能复用已加载 Synergy 补丁的控制器。等待 5 秒后检查 `/var/run/btd/bt-front`，再等最多 10 秒。控制器就绪后重启 `qtcar-bluetooth`，让原厂蓝牙客户端重新绑定。若控制器未出现，尝试恢复 Synergy。
+3. 仅在原厂栈为 `qca-tcu` 或 `qca`、对应串口和服务齐全、车载固件目标明确时切换。先确认 P 挡、零车速和原厂前排空闲，停止前排 `btd` 并保护 Synergy 配对库，再启动 BlueZ。直连 QCA 在启动 `btd` 前还要调用 `bt-power cycle`，因为 `bluez-qca` 的 `btattach -P qca2` 会自行重新下载补丁和 NVM，不能复用已加载 Synergy 补丁的控制器。等待 5 秒后检查 `/var/run/btd/bt-front`，再等最多 10 秒。控制器就绪后，TCU 用 `sv start qtcar-bluetooth` 保留已经运行的客户端，直连 QCA 仍重启客户端。若控制器未出现，尝试恢复 Synergy。
 
 TCU 实车上前排为 `hci1`，在 `/sys` 中属于虚拟控制器；直连 QCA 切换后是 UART 控制器，本车为 `hci0`。地址与原厂前排 `adapterAddress` 相同。切换过程中后排 `hci0` 和 `btd-rear` 持续运行。控制器编号可能改变，实际归属以标记文件和地址为准。切换不会写回 rootfs，重启车机后默认恢复 Synergy，rootd 会按需再次切换。仅关闭 CarPlay 蓝牙不会切回 Synergy。前排 BlueZ 使用独立配对库，首次使用可能需要重新配对。
 
@@ -184,13 +277,23 @@ ssh car 'bash -s' < tools/lab/front-bt-status.sh
 
 以下 TCU 二次恢复和回退预算仅用于 `bluez-tcu`。直连 `bluez-qca` 上报补丁状态，掉电恢复由独立的守护逻辑处理，见下文「前排直连 QCA」。
 
-1. 切栈时只识别配对文件的 XML 根标签。Synergy 库在原目录原子改名为 `.allplay-synergy-bt_devices.xml`，保留原 inode 和权限。BlueZ 和 QtCarBluetooth 重启、前排连续稳定约 4 秒后恢复原名。切换失败时回退，rootd 异常退出后下次启动检查遗留暂存。遇到 LGIT、备份、格式异常或文件冲突时暂停切换，不覆盖目标文件。
+1. 切栈时只识别配对文件的 XML 根标签。Synergy 库在原目录原子改名为 `.allplay-synergy-bt_devices.xml`，保留原 inode 和权限。BlueZ 和 QtCarBluetooth 就绪、前排连续稳定约 4 秒后恢复原名。切换失败时回退，rootd 异常退出后下次启动检查遗留暂存。遇到 LGIT、备份、格式异常或文件冲突时暂停切换，不覆盖目标文件。
 2. 前排广播期间，匹配时每 10 秒采样，其他状态每 5 秒采样。对 AllPlay 接管的前排，发现不匹配时暂停新搜索。连续两次读到同一控制器、同一目标和同一组不匹配的版本才考虑恢复。更换控制器或读取失败会中断连续采样。
 3. 仅在 P 挡、车速为零、接收器空闲、没有搜索、通话、媒体或前排设备连接时操作。停止 AllPlay 广播后再次确认。调用原厂蓝牙 sleep 和 wake 流程退出 H4、恢复 Synergy 初始化，再切回前排 BlueZ 读取实际补丁。等待前排重新注册时不提前选后排。期间原车蓝牙可能短暂不可用。
 4. 每轮最多尝试两次，间隔至少 120 秒。连续匹配 60 秒后清零。第二次操作后仍须重新连续确认不匹配，满足同样的停车和空闲条件才将前排交还 Synergy，不再切回前排 BlueZ。切栈本身连续失败两次或第二次恢复时切栈失败，也结束前排重试。原厂恢复无法确认时记录日志并停止操作前排。
 5. 回退后 AllPlay 仅尝试可核实的后排，即使启动时指定了前排。没有可用后排就暂停 CarPlay 蓝牙，热点不受影响。显式重新开启蓝牙或重启 rootd 才解除本轮限制。可按 `front Bluetooth:` 筛选日志。
 
 本地可运行 `ctest --test-dir <构建目录> -R 'rootd-(front-|adapter)'`。测试使用模拟固件头、HCI 响应和隔离 D-Bus，覆盖虚拟 TCU、直连 QCA 和 BCM 的前排优先、后排已有连接、仅原厂前排可见、失败避让、手动指定、陌生补丁、硬件不符、控制器重新注册、重试间隔、第二次成功、耗尽重试和配对库保护。
+
+#### 前排 TCU 恢复已配对手机
+
+在 200.11 上，原厂客户端可以在前排 `btd` 切到 BlueZ 后自行重连。此时重启 `qtcar-bluetooth` 会触发 `currently connected to a device, disconnecting first`，随后 BlueZ 将手机标为 `Blocked=true`。普通 iAP2 重连会跳过这部手机。设置页的蓝牙开关独立于单台手机的阻止状态。已开启的开关在后台重新注册期间保持开启，用户点关仍立即生效，切换结束后跟随实际结果。首次打开界面时若后台正在恢复，仍以当时的快照和启动提示为准。
+
+自动修复前仅记住上次列表中唯一、未阻止且支持 iAP 的手机。对于旧版本遗留的阻止状态，手动将「CarPlay 蓝牙」从关切到开也可以发起一次恢复。单纯重启 rootd 不触发。记录只在内存保留 60 秒，关蓝牙、搜索配对、更换控制器或回退会取消。前排补丁匹配后，核对同一控制器、手机地址、原厂唯一设备 ID、双方配对与信任、BlueZ 绑定和明确阻止状态。前排空闲时只向当前原厂服务请求一次 `connectDevice`，不直接修改 `Blocked`、`Trusted` 或配对记录。原厂拒绝、连接超时或再次阻止均不循环请求。
+
+运行 `ctest -R 'rootd-(adapter-bus|front-guard|reconnect|front-store)' --output-on-failure` 和 Xvfb 下的 `tests/test_carplay_view.py`。远端验证时核对原厂 `btd`、`qtcar-bluetooth` 与 BlueZ 日志，检查 `rootd.log` 中的 `one-time native phone reconnect`。调用成功只说明请求已受理，还需确认 `Blocked=false`、`Connected=true`、`ServicesResolved=true`、端口 7000 已连接和 `supervisor.log` 有可见视频帧。
+
+2026-12-25 在 CN 2026.26.200.11、前排 `hci0`、补丁 `0x4D41` 下，旧配对从已阻止恢复到原厂电话、媒体连接及 CarPlay 显示。配对设备标识和 Synergy 配对文件校验一致。本次未强制触发固件冷启动。部署期间原 QtCar 进程在启动器再次加载时发生一次 SIGSEGV，系统自动重启界面后恢复，原厂蓝牙进程未重启。
 
 #### 前排能打开但搜不到手机的实车记录（CN 2026.26.200.11）
 
@@ -262,7 +365,9 @@ CN 2026.26.200.11 的 TCU 实车上，前排运行 `stack-synergy tcu`，原厂�
 
 热点开关由 `rootd` 按硬件选择。检测到 `TCU0001:00` 时优先使用原厂 ConnMan 的 `ToggleSap`、`SapEnabled` 和原有重试流程，200.11 上按 `eth0` 的 VLAN 22 识别热点。平台信息不可读时暂停操作。确认没有 TCU 后才探测板载 Wi-Fi，不依赖车型或固件版本号。
 
-板载分支见 [rootd_ap.c](src/rootd/rootd_ap.c)。保持车机 Wi-Fi 开启，通过 `iw dev` 找到唯一的 managed 接口，在同一块无线网卡上检查 STA 与 AP 并发能力。优先用当前 Wi-Fi 信道，已连接时只有硬件允许多信道并发才可改用其他可用频率。跳过禁用、禁止主动发射和雷达检测信道。若无线驱动未加载、已有 AP、接口名冲突或条件不满足，放弃启动，不关闭原连接，也不调用需要网桥的 `ToggleSap`。
+板载分支见 [rootd_ap.c](src/rootd/rootd_ap.c)。保持车机 Wi-Fi 开启，通过 `iw dev` 找到唯一的 managed 接口，在同一块无线网卡上检查 STA 与 AP 并发能力。已连接时只用当前 Wi-Fi 信道，缺少信道时用 `iw dev wlan0 link` 核实实际频率。跳过禁用、禁止主动发射和雷达检测信道。若无线驱动未加载、已有 AP、接口名冲突或条件不满足，放弃启动，不关闭原连接，也不调用需要网桥的 `ToggleSap`。
+
+在 2026.2.11 上实测，BCM4359 的 bcmdhd 1.363.71 直接创建 `__ap` 接口后，广播启动等待约 10 秒超时，删除时又出现 `timeout in waiting IF_DEL event`。即使没有活动 P2P 组，后续创建仍可能报 `Multi p2p not supported`。只有加载了 bcmdhd 且 `/var/lib/wifi-bt-module-name` 为 `BCM4359` 时，才先将独立接口建成 managed，由 wpa_supplicant 切到 AP。关闭时先撤销临时网络，再将自有接口置为 down、切回 `__ap` 后删除。每次切换都重新核对接口归属。驱动已有残留时，系统的 Wi-Fi 重置会断开原连接，程序不会自动重置。
 
 独立接口 `allplayap0` 必须与原接口同属一个 phy 且 MAC 不同。仅在此接口上停用 IPv6，使用系统 wpa_supplicant 的 D-Bus 接口创建临时 WPA2-PSK 网络。热点名和密码取自 ConnMan 的 `SapSsid` 和 `SapPwd`，参数无效时不开热点。iAP2 和设置页使用这次启动时的值。只有 wpa_supplicant 确认当前网络已就绪、DHCP 正在运行，且内核报告的 AP 接口、索引、IPv4 和前缀均吻合，才发布 `/run/allplay-rootd.hotspot`。接收器按该快照核对新连接，快照不含热点名和密码。
 
@@ -270,7 +375,11 @@ CN 2026.26.200.11 的 TCU 实车上，前排运行 `stack-synergy tcu`，原厂�
 
 Spinach 实车的 INPUT 链末尾依次拒绝 UDP、TCP 和其余协议。在这些规则之后追加入口会导致手机已关联却一直拿不到 IP，专用链的 DHCP 计数保持为零。[rootd_ap_filter.c](src/rootd/rootd_ap_filter.c) 仅在完整匹配这三条尾部规则时将 `allplayap0` 的入口插在它们之前，保留前面的接口限制与 INVALID 丢弃规则。其他布局仍按原方式追加。关热点时按接口与目标链精确删除入口。
 
-板载热点向 iAP2 交接时，用 `iw dev allplayap0 info` 读取实际主信道，核对接口名、索引、AP 类型和频率。不能用中心频率、原 Wi-Fi 的信道或启动时的候选值代替。读不到有效主信道时暂缓交接并重试。TCU 继续沿用原值 0。Wi-Fi 配置（`0x5703`）与会话启动请求（`0x4301`）取自同一份配置，后者携带当前热点 IPv4 和接收器端口。日志只记录信道、安全类型和本地端点，不记录热点名、密码或原始报文。
+板载热点向 iAP2 交接时，用 `iw dev allplayap0 info` 读取实际主信道，核对接口名、索引、AP 类型和频率。仅在 BCM4359 的 managed 创建路径下，若接口信息有效但缺少信道行，再读取 `wl -i allplayap0 channel`，要求当前信道和目标信道一致且有效。不能用中心频率、原 Wi-Fi 的信道或启动时的候选值代替。读不到有效主信道时暂缓交接并重试。TCU 继续沿用原值 0。Wi-Fi 配置（`0x5703`）与会话启动请求（`0x4301`）取自同一份配置，后者携带当前热点 IPv4 和接收器端口。日志只记录信道、安全类型和本地端点，不记录热点名、密码或原始报文。
+
+BCM4359 验收时，`iw dev allplayap0 station dump` 可能为空。用 `wl -i allplayap0 assoclist` 和 wpa_supplicant 的 `AP-STA-CONNECTED` 交叉检查。2026.2.11 先验证无线后台，再切换到 `7269a1f` 的已注册界面运行包。原热点接口已释放，重建后信道 149 上原 Wi-Fi 和独立热点同时在线，手机自动回连、获得租约并建立 TCP 7000 会话。接收器协商到 `1188×1028`，本地裁去右侧和下方各 8 像素，保留 `1180×1020` 的显示和触摸区域。两分钟内显示日志多次出现 `visible=1 state=video` 和非零帧，工作进程未重启。
+
+该次验证沿用原已加载的 AllPlayView。新插件通过包内符号检查，`qtcar-optional` 在目标机 QtCore 上独立通过。两个目标方法及属性在界面库的字符串检查中均未命中，仍需在正常加载新模块后验证真实对象的查找结果、面板恢复和卡片退场。运行包与备份位于车机临时目录，未验证重启后的持久性。
 
 排查时对比热点快照、`iw` 主信道和两条 iAP2 日志。stage 5 只表示已尝试发送启动请求。要另外核对手机是否接入、是否发起到端口 7000 的 TCP 连接，以及接收器是否进入投屏并显示非零帧。浏览器收到 HTTP 200 只能验证端口可达。测试 `rootd-iap2` 会从模拟手机端解码两类消息，`rootd-ap` 覆盖主信道变化、接口被替换及错误频率。
 
@@ -300,21 +409,47 @@ Spinach 实车的 INPUT 链末尾依次拒绝 UDP、TCP 和其余协议。在这
 
 [rootd](src/rootd/allplay_rootd.c) 启动时先清理异常退出遗留的挂载。控制服务就绪并读取上次的蓝牙、热点状态后，尝试开启一次 `va-block`，临时覆盖 `va.tesla.cn` 的本机解析，立即发布实际挂载状态。失败时记录日志并继续启动。手动关闭后，重新打开界面或唤醒车辆不会再次开启。后台服务退出时撤销挂载，下次启动时恢复默认开启。
 
-更新包已下载时，车机仍可自行弹出安装预约窗口。[AllPlayView](src/plugin/layout_controller.cpp) 绑定中控屏后读取 [rootd 的状态快照](src/rootd/rootd_state.c)，无需连接手机或保持 AllPlay 在前台。只有 `/run/allplay-rootd.state` 的 `va_block` 为 1，且 QtCar 确认未预约、允许关闭时才屏蔽弹窗。
+更新包已下载时，车机仍可自行弹出安装预约窗口。[AllPlayView](src/plugin/layout_controller.cpp) 绑定中控屏后通过 X11 的 `_ALLPLAY_OTA_V1` 读取 [carplay-view](src/view/carplay_view.c) 转发到 [rootd 状态快照](src/rootd/rootd_state.c) 的开关状态，无需连接手机或保持 AllPlay 在前台。固件的 QtCar AppArmor profile 不允许插件读取 `/run/allplay-rootd.state`，所以插件只使用这条回退通道，不再直接读取快照，避免定时探测触发 AppArmor DENIED 审计。显示进程每 400 毫秒重新读取快照，只在确认 `va_block` 为 1 时提供带时间戳的开启状态。插件核对窗口是否仍持有触摸选择权，并忽略超过 2 秒的时间戳；未收到状态或状态过期时按未知处理，不屏蔽弹窗。只有该转发确认开启，且 QtCar 确认未预约、允许关闭时才屏蔽弹窗。这个通道只影响界面，不向后台发送开关命令。
 
-如果插件无法读取快照，就通过 X11 的 `_ALLPLAY_OTA_V1` 读取 [carplay-view](src/view/carplay_view.c) 转发的开关状态。显示进程每 400 毫秒重新读取快照，只在确认开启时提供带时间戳的开启状态。插件核对窗口是否仍持有触摸选择权，并忽略超过 2 秒的时间戳。直接读取到关闭或不可用时优先使用快照，不采纳转发值。这个通道只影响界面，不向后台发送开关命令。
+在 CN 2026.26.200.11 和 2026.2.11 上，`SoftwareUpdateManager::checkForStagedIndicatorFile()` 返回 `void`。[普通更新过滤](src/plugin/staged_update.cpp) 作用于它两次调用的 `checkSentinelFileName(std::string)`。保留原厂解析，只把返回值 `1` 转为 `0`。这样 `zen-updater` 的普通更新被隐藏后，QtCar 仍会继续检查 `gadget-updater`。地图更新 `2` 和其他返回值保持原样。插件不修改安装包、标志文件、安装计划或自动更新偏好。
 
-在 CN 2026.26.200.11 上，`SoftwareUpdateManager::checkNeedToConfirmNewUpdate()` 在驻车自动提醒前检查 `GUI_suppressSoftwareUpdatePopup`。插件通过原厂布尔值接口设置此标记，监听标记重置及预约、强制状态变化，并在现有 Qt 定时器中约每 250 毫秒复核开关。关闭开关或卸载视图时只还原本视图改动过的标记。不会改写更新可用状态、安装计划或自动更新偏好。
+过滤仅在开关有效、允许关闭、未预约、软件和网关均未处于安装过程中时启用。两个版本都要求 `GUI_softwareUpdateScheduled` 明确为假。插件在运行时查找独立的自动预约标志 `GUI_softwareUpdateAutoScheduled`。找不到时只依据前者判断预约状态。找到时还要求自动预约标志明确为假，值无效或为真时保留原厂行为。
 
-绑定时补查 `SoftwareUpdateSchedulerPopup`。新弹窗的 `popupWillShow` 可能在基类构造期间发出，需等下一轮 Qt 事件再判断。对于已经打开或直接唤起的窗口，只对当前活动、类型恰为 `SoftwareUpdatePopup` 且同时包含 `InstallNowButton` 和 `ScheduleButton` 的窗口调用原生 `dismiss()`。此路径可能短暂显示窗口。安装倒计时、失败提示和自动预约提醒使用其他类型。适配其他固件时需复核 `software_update.uiml`、标记类型和关闭槽。
+插件绑定前已有更新时，开启过滤会触发一次原厂重扫。过滤过普通更新后，关闭开关、转发过期、保护条件变化或正常卸载视图时先撤销过滤，再按当前文件重扫。QtCar 据此更新 `GUI_softwareUpdateAvailable` 和 `GUI_mapUpdateAvailable`。软件设置页和 `CenterDisplayServiceDataPublisher` 发布的更新状态也会受影响。
 
-顶栏的 `ScheduleStatusBarItem` 用同一个 `ButtonView` 显示闹钟和下载箭头。插件优先在当前顶栏的 `StatusBarNearLayout` 按名称定位直属按钮，也能按 `StatusIcon` 绑定的 `SCHEDULE_statusIcon` 数据源查找。图标 1、2 分别为未预约和已预约的闹钟。若强制状态暂时未知，只有 `GUI_softwareUpdateAvailable` 明确为真才隐藏闹钟，仍保留弹窗。图标 3、4 为下载和等待 Wi-Fi，仅在更新可关闭且地图和游戏更新标志均为假时隐藏。强制更新、预约管理界面、安装倒计时及控制面板内的更新入口保持原样。
+打开「控制 → 软件」时，`VersionInfoAndReleaseNotes::onAboutControlsPanelShown()` 会自动判断是否请求 `check_for_firmware_update`。过滤开启时，`shouldRequestCurrentServiceFirmare()`（固件原拼写）返回 `false`，跳过请求和检查动画，照常刷新本机版本号。关闭后再次打开页面时走原厂判断。插件不改上次检查时间，也不伪造服务器响应。200.11 在收到 200 或 304 响应后记录时间。已有有效时间时，需要超过 24 小时并满足其他条件才会在打开页面时再请求。
 
-升级时一起替换 `carplay-view` 和 `libAllPlayView.so`，确认车机界面已加载新插件。查看 `/tmp/allplay-tesla/supervisor.log` 中的 `[AllPlayOTA]`。显示进程启动时记录 `viewer ready`，插件回报变化时记录开关来源、图标编号、强制状态、按钮可见性和弹窗屏蔽决策。可以用 `source=rootd` 和 `source=viewer` 区分直接读取和转发，`button=missing` 表示未找到目标按钮。隔离验证时保留顶栏的两层容器，分别让插件和显示进程读取模拟状态，再只让显示进程读取，确认两种路径都能隐藏和恢复按钮。
+中控上电及定时回调触发的 `startupChecks()` 和目录变化触发的 `stagedFolderChanged()` 都通过上述扫描读取本地更新。200.11 另有 `automaticallyScheduleOTA()` 处理自动预约。独立运行的 `zen-updater`、`gadget-updater` 及服务器投放不经过软件页判断，不能据此保证后台停止下载。
+
+三个构建配置（`default`、`2026.2.11`、`2026.2.11-full`）共用[符号查找逻辑](src/plugin/qtcar_update_checks.cpp)，仍按各自配置核验宿主 Build ID。首次开启时，插件只在已核验的 `libQtCarGUI` 中按完整 C++ 符号名查找两个函数的 `DT_JMPREL` 项，并缓存结果。函数地址来自动态符号表，绑定位置来自重定位表。插件要求立即绑定、原函数位于代码段、绑定槽位于 RELRO 区且当前指向原函数。符号缺失、匹配不唯一、地址不符或写入失败时，仅对应检查保留原厂行为，不回退到固定偏移。开关状态未知时两者都恢复。
+
+`SoftwareUpdateManager::checkNeedToConfirmNewUpdate()` 在驻车自动提醒前检查 `GUI_suppressSoftwareUpdatePopup`。原厂扫描可能清除此标记，插件在重扫后同步它，并在现有 Qt 定时器中约每 250 毫秒复核开关。关闭或卸载时只还原本视图设置的提醒标记。
+
+切入 P 挡时，`SoftwareUpdateManager::gearChanged()` 还可能直接打开预约窗。`popupWillShow` 在基类构造期间发出，此时只订阅名称和可见性变化。原厂模板 `SoftwareUpdateSchedulerPopup` 创建子控件后、首次布局前会将实例命名为 `SoftwareUpdateScheduler`。插件在 `viewNameChanged` 中同步检查活动弹窗的类型是否恰为 `SoftwareUpdatePopup`，并确认存在 `InstallNowButton`、`ScheduleButton` 和 `dismiss()` 槽。符合屏蔽条件就立即调用 `show(false)`，重复显示时也会复查。安装倒计时、失败提示和自动预约提醒使用其他类型。
+
+原厂在模板构造返回后才连接关闭回调。插件用高优先级 Qt 事件在下一轮复核开关、强制状态和预约状态，再调用原生 `dismiss()` 释放弹窗和触摸焦点。条件改变或原厂拒绝关闭时恢复可见性。插件绑定时按实例名和模板名补查已有窗口。其他固件若缺少信号或延后创建按钮，仍会在事件循环中复查，但可能赶不上首帧。
+
+顶栏的 `ScheduleStatusBarItem` 用同一个 `ButtonView` 显示闹钟和下载箭头。插件优先在当前顶栏的 `StatusBarNearLayout` 按名称定位直属按钮，也能按 `StatusIcon` 绑定的 `SCHEDULE_statusIcon` 数据源查找。图标 1、2 分别为未预约和已预约的闹钟。若强制状态暂时未知，只有 `GUI_softwareUpdateAvailable` 明确为真才隐藏闹钟，仍保留弹窗。图标 3、4 为下载和等待 Wi-Fi，仅在更新可关闭且地图和游戏更新标志均为假时隐藏。强制更新、预约管理界面和安装倒计时保持原样。
+
+升级时一起替换 `carplay-view` 和 `libAllPlayView.so`，确认车机界面已加载新插件。查看 `/tmp/allplay-tesla/supervisor.log` 中的 `[AllPlayOTA]`。显示进程启动时记录 `viewer ready`，插件回报变化时记录开关来源、图标编号、强制状态、按钮可见性和弹窗屏蔽决策。插件现在只接受显示进程转发的 `source=viewer`，`button=missing` 表示未找到目标按钮。隔离验证时保留顶栏的两层容器，让显示进程读取模拟状态，确认转发可用时能隐藏和恢复按钮，并确认插件进程没有读取 `/run/allplay-rootd.state`。
 
 监听图标索引和按钮本身的可见性变化，使用 `QPointer` 跟踪按钮重建。解除屏蔽或卸载插件时，仅对自己隐藏的按钮按原厂规则恢复显示，要求当前图标索引大于零且控制面板未打开。隔离验证时在原厂 `StatusBarView` 注册 `ScheduleStatusBarItem`，切换更新状态和屏蔽开关，用 `DisplayDevice::viewAtPoint` 检查按钮中心的触摸命中。还需验证更新结束后解除屏蔽不会留下空白按钮。
 
-运行 `ctest --test-dir build/tests -R '^(update-prompt|rootd-(state|domain|control)|allplay-layout|plugin-entry)$' --output-on-failure` 检查开关和识别条件。`tests/test_allplay_native.sh --qtcar` 用隔离模型检查原厂标记的设置与还原。实车验收时，在有待安装更新且未预约的车辆上对比开关前后多次驻车的表现。开启时应无自动预约弹窗，关闭后可再次手动打开。无需点击安装或预约。
+运行 `ctest --test-dir build/tests -R '^(update-prompt|rootd-(state|domain|control)|allplay-layout|plugin-entry)$' --output-on-failure` 检查开关和识别条件。离线验证时为各构建配置指定 `-DALLPLAY_TEST_QTCAR_GUI=/path/to/libQtCarGUI.so.1.0.0`，编译 `test-qtcar-update-checks` 后运行 `ctest --test-dir build/tests -R '^qtcar-update-checks$' -V`。该测试在内存副本中核对 Build ID 和两处绑定，分别模拟缺少一个符号和缺少 RELRO，不执行固件代码。
+
+`tests/test_allplay_native.sh --qtcar` 在容器独立的 `/var/spool` 内存盘创建两份测试标志，用 200.11 原厂启动检查和目录变化回调验证两个目录中的普通更新、地图回退、关闭开关及转发过期后的重扫。软件页测试调用原厂页面显示回调，用计数器代替网络请求，检查反复打开页面、关闭开关和转发过期时的行为。测试还加载原厂预约窗模板，跳过读取车辆更新信息的完成回调，在处理任何 Qt 事件前检查首次布局和再次显示时窗口均不可见，再检查原厂弹窗已退出且触摸命中恢复。
+
+### 解除服务模式地理围栏
+
+2026.26.200.11 的 `VehicleUtils::isServiceModeAllowedOutsideGeofence()` 在 CN 区域返回 `false`，会拦住服务模式入口。它由两个共享库导出：`libQtCarGUI.so.1.0.0` 的符号 VA 是 `0x3cf00d0`，`libQtCarVAPI.so.1.0.0` 是 `0x73e8d0`；2026.2.11 对应为 `0x38aef40` 和 `0x629fc0`。GUI 的两条调用指令都通过同一项 `DT_JMPREL` 的 `R_X86_64_JUMP_SLOT` 绑定该符号，不能按共享库名或函数入口地址去改函数体。动态符号解析后，这个槽可能指向 GUI 或 VAPI 的实现；无论解析选中哪一份，替换槽都会拦截所有调用。VAPI 自身没有调用这个函数的重定位项。
+
+这里沿用 OTA 的符号绑定方法：[qtcar_geofence.cpp](src/plugin/qtcar_geofence.cpp) 在已核验的 QtCarGUI 进程中遍历已加载对象的 `DT_JMPREL`，要求立即绑定、`DT_PLTREL` 为 `DT_RELA`、符号是完整 C++ 名 `_ZN12VehicleUtils35isServiceModeAllowedOutsideGeofenceEv` 且为代码段函数，绑定槽位于 RELRO 区。200.11 的槽 VA 是 `0x533d3e8`，2026.2.11 是 `0x48efd28`，均只用于核对；实现不读函数入口字节、不比较函数大小，也不写死这些地址。运行时再用 `dladdr()` 确认槽当前指向的导出符号名，兼容上述两种实现来源；符号、绑定槽或当前目标不符时不启用 hook。
+
+开启时 [geofence_filter.cpp](src/plugin/geofence_filter.cpp) 用 `mprotect` 临时打开 RELRO 写权限，再用原子比较交换把槽改为插件内始终返回 `true` 的 wrapper；关闭开关或销毁控制器时写回原目标，多个视图共用引用计数。若恢复时无法取得写权限，用 `dlopen(..., RTLD_NOLOAD)` 保留仍被槽引用的插件。该实现不修改可执行代码页，也不依赖 200.11/2026.2.11 的函数布局。启用中途某个槽替换失败时，会把前面已改的槽写回原目标；回滚失败会在日志中标出并在后续轮询重试。关闭时若无法恢复，则保持槽指向已用 `dlopen(..., RTLD_NOLOAD)` 保留的插件 wrapper 并重试，避免留下悬空指针。失败时记录到 stderr，未成功安装期间继续使用原厂检查。
+
+设置页在「高级功能」最后新增「解除服务模式地理围栏」一行，由 `_ALLPLAY_GEOFENCE_V1` 根属性（一个 CARDINAL）保存。读取时只有值为 `1` 才开启，缺失、`0` 或其他值都按关闭处理；属性随查看器关闭保持到本次 X 会话结束，车机重启后恢复关闭。插件在已有的 250 毫秒更新提示轮询里通过 `allplay_read_geofence()` 读取并同步，不读取 rootd 快照，也不新增设置进程命令。打开时日志为 `[AllPlayGeofence] hook enabled, bindings=N`，关闭为 `[AllPlayGeofence] hook disabled`。
+
+离线验证时给各构建配置额外指定 `-DALLPLAY_TEST_QTCAR_VAPI=/path/to/libQtCarVAPI.so.1.0.0`，编译并运行 `test-qtcar-geofence`；它在内存副本上检查 GUI 的 `DT_JMPREL` 绑定、VAPI 没有调用绑定以及绑定槽的开关切换。`test_carplay_view.py` 的自动恢复测试覆盖新开关的 X 属性、重启查看器后的状态恢复、非法属性和延迟控件重叠区域不误触。实车验收时先记录未开启时 CN 服务模式入口被拦截，再打开开关确认能进入，关闭或卸载视图后确认入口恢复受限，并核对 `[AllPlayGeofence]` 相关日志。
 
 ### 防火墙
 

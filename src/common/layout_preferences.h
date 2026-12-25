@@ -42,3 +42,8 @@ static inline AllPlayRestoreSettings allplay_read_restore(Display *d, Atom atom)
     }
     return settings;
 }
+
+static inline bool allplay_read_geofence(Display *d, Atom atom) {
+    unsigned long enabled = 0;
+    return allplay_read_cardinals(d, atom, &enabled, 1) && enabled == 1;
+}

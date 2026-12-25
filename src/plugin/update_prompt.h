@@ -1,10 +1,12 @@
 #pragma once
 #include "layout_protocol.h"
-#include "rootd_state.h"
 #include <cstring>
 
 namespace allplay::update_prompt {
 constexpr char scheduled[] = "GUI_softwareUpdateScheduled";
+constexpr char autoScheduled[] = "GUI_softwareUpdateAutoScheduled";
+constexpr char installing[] = "GUI_softwareUpdateInProgress";
+constexpr char gatewayInstalling[] = "GUI_softwareUpdateGatewayInProgress";
 constexpr char mandatory[] = "GUI_softwareUpdateUndismissable";
 constexpr char statusIcon[] = "SCHEDULE_statusIcon";
 constexpr char available[] = "GUI_softwareUpdateAvailable";
@@ -23,17 +25,23 @@ inline bool freshViewer(const unsigned long *report, unsigned long owner, unsign
 }
 
 template<class Viewer> int switchSource(Viewer viewer) {
-    RootdState state;
-    if (rootd_state_read(nullptr, &state)) {
-        if (state.va_block < 0) return ALLPLAY_OTA_UNKNOWN;
-        return state.va_block ? ALLPLAY_OTA_ROOTD : ALLPLAY_OTA_OFF;
-    }
     return viewer() ? ALLPLAY_OTA_VIEWER : ALLPLAY_OTA_UNKNOWN;
 }
 
 struct Suppression {
     bool prompt, status;
 };
+
+// checkForStagedIndicatorFile uses the result for each spool separately.
+// Zero continues the search, including a map in the second spool.
+constexpr int stagedResult(int result) {
+    return result == 1 ? 0 : result;
+}
+
+template<class Read> bool filterStaged(Suppression suppress, Read flag, bool separateAutoSchedule = true) {
+    return suppress.prompt && (!separateAutoSchedule || flag(autoScheduled) == 0) &&
+           flag(installing) == 0 && flag(gatewayInstalling) == 0;
+}
 
 template<class Read> Suppression suppression(int source, int icon, int required, Read flag) {
     if ((source != ALLPLAY_OTA_ROOTD && source != ALLPLAY_OTA_VIEWER) || required == 1)

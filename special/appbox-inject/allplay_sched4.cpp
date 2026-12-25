@@ -82,7 +82,11 @@ void AllPlayWaker4::attempt() {
     QSharedPointer<AppLauncherInfo> info = AppLauncherInfo::makeApp(v, CenterDisplay::Standard);
     logf("makeApp null=%d", info.isNull() ? 1 : 0);
     if (info.isNull()) { QTimer::singleShot(2000, this, SLOT(attempt())); return; }
+#ifndef ALLPLAY_QTCAR_2026_2_11
+    // The 2026.2.11 firmware has no exported setIconFilepath. The launcher
+    // reads the icon from app.conf instead.
     info->setIconFilepath(QString::fromLatin1("/usr/tesla/UI/apps/AllPlayView/allplay.png"));
+#endif
 
     AppLauncher *launcher = 0;
     QObject *centerObj = reinterpret_cast<QObject *>(theCenterDisplay);

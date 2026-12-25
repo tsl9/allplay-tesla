@@ -16,12 +16,16 @@ include("${PROJECT_SOURCE_DIR}/cmake/QtCarLayout.cmake")
 include("${PROJECT_SOURCE_DIR}/cmake/QtCarBuildIds.cmake")
 
 # Qt symbols are resolved by the host at load time.
-add_library(AllPlayView MODULE carplay_qtcar.cpp layout_controller.cpp
+add_library(AllPlayView MODULE carplay_qtcar.cpp layout_controller.cpp staged_update.cpp qtcar_update_checks.cpp
+    geofence_filter.cpp qtcar_geofence.cpp
     qtcar_layers.cpp qtcar_inputs.cpp qtcar_values.cpp steering_controls.cpp
-    ../common/vehicle_link.cpp ../common/vehicle_bus.cpp ../rootd/rootd_state.c)
-target_include_directories(AllPlayView PRIVATE ../common ../rootd)
+    ../common/vehicle_link.cpp ../common/vehicle_bus.cpp)
+target_include_directories(AllPlayView PRIVATE ../common)
 target_include_directories(AllPlayView SYSTEM PRIVATE "${QT4_INCLUDE}" "${QT4_INCLUDE}/QtCore")
 target_compile_definitions(AllPlayView PRIVATE ALLPLAY_QTCAR_NATIVE DEVICES_VIEW_ONLY)
+if(ALLPLAY_QTCAR_2026_2_11)
+    target_compile_definitions(AllPlayView PRIVATE ALLPLAY_QTCAR_2026_2_11)
+endif()
 target_compile_options(AllPlayView PRIVATE -Wall -Wextra -Wpedantic)
 target_link_options(AllPlayView PRIVATE -Wl,-z,relro,-z,now)
 target_link_libraries(AllPlayView PRIVATE qtcar_layout qtcar_build_ids ${CMAKE_DL_LIBS}
@@ -42,6 +46,13 @@ install(TARGETS AllPlayView LIBRARY DESTINATION "${app_dir}"
 install(FILES "${assets}/app.conf" DESTINATION "${app_dir}")
 install(FILES "${ALLPLAY_ICON_PNG}" DESTINATION "${app_dir}" RENAME allplay.png)
 
+if(ALLPLAY_HOSTED)
+    if(NOT ALLPLAY_QT_VERSION STREQUAL "4.8.7")
+        message(FATAL_ERROR "The 2026.2.11 adapter requires Qt 4.8.7")
+    endif()
+    return()
+endif()
+
 # Native AppBox launcher injection.  These are not part of the normal four
 # executables, but a fresh install needs them for allplay-rootd to register
 # the app after every QtCar start.
@@ -52,6 +63,9 @@ install(TARGETS ptrace_call RUNTIME DESTINATION inject)
 
 add_library(allplay_sched4 MODULE
     "${PROJECT_SOURCE_DIR}/special/appbox-inject/allplay_sched4.cpp")
+if(ALLPLAY_QTCAR_2026_2_11)
+    target_compile_definitions(allplay_sched4 PRIVATE ALLPLAY_QTCAR_2026_2_11)
+endif()
 target_include_directories(allplay_sched4 SYSTEM PRIVATE "${QT4_INCLUDE}" "${QT4_INCLUDE}/QtCore")
 target_compile_options(allplay_sched4 PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(allplay_sched4 PROPERTIES

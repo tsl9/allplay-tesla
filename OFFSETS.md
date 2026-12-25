@@ -123,6 +123,16 @@ inject/allplay_sched4.so
 加载插件时 `check_build()` 从 ELF `PT_NOTE` / `NT_GNU_BUILD_ID` 读取实际值并与这三个字符串比较；
 三个都匹配才允许创建视图。
 
+### 服务模式地理围栏符号（仅用于核对）
+
+`VehicleUtils::isServiceModeAllowedOutsideGeofence()` 在 200.11 的两个共享库中都有导出：
+`libQtCarGUI.so.1.0.0` 的 symbol VA 为 `0x3cf00d0`，`libQtCarVAPI.so.1.0.0` 的 symbol VA 为
+`0x73e8d0`。这两项只用于核对；插件按完整 C++ 符号名在 `DT_JMPREL` 中查找绑定槽，不把
+地址或函数入口字节写成编译偏移。200.11 GUI 的 JUMP_SLOT 槽 VA 为 `0x533d3e8`，2026.2.11 的
+symbol VA 为 `0x38aef40` / `0x629fc0`、槽 VA 为 `0x48efd28`。VAPI 没有调用该符号的重定位项。
+另有若干可执行文件静态带同名副本，但当前没有调用点。实现和开关说明见
+[DEVELOPMENT.md](DEVELOPMENT.md)。
+
 ## 6. AI agent 指南
 
 拿到车机 root shell 后如何独立提取指纹、编译、打包和部署，见

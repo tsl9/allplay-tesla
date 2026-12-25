@@ -1,6 +1,7 @@
 #pragma once
 #include "layout_protocol.h"
 #include "qtcar_display.h"
+#include <optional>
 
 // Native QtCar window policy. Time is monotonic milliseconds. QtCar owns
 // the actual size and foreground, even when it declines a request.
@@ -9,6 +10,23 @@ enum class Gear { Unknown, Park, Reverse, Neutral, Drive };
 enum class Layout { Off = 0, Right = 1, Full = 2 };
 // Present moves just the content view between the native top and bottom bars.
 enum class Action { Idle, Shrink, Select, Dismiss, Present };
+
+// First failed layout gate. Never carry raw input values into the trace.
+enum class ExpandBlock {
+    Ready, Inactive, Popup, Reversing, Covered, AppNotAllowed, GearUnknown, GearReverse,
+    NeedsCluster, WidthPolicy
+};
+
+// Metadata from the same read that produced WindowState::gear. No raw shift value.
+enum class GearPath {
+    Unobserved, ValidityRejected, ReverseHelper, InvalidVariant, ConversionFailed,
+    UnmappedCode, Mapped
+};
+struct GearReadInfo {
+    GearPath path = GearPath::Unobserved;
+    int typeId = -1; // -1 when the Qt value was never requested
+    bool nullVariant = false;
+};
 
 struct WindowState {
     Gear gear = Gear::Unknown;
@@ -20,6 +38,7 @@ struct WindowState {
     bool settled = true;    // QtCar has finished opening/resizing the active app
     bool parkAssist = false; // the cluster is showing the proximity visualization
     bool driverAlert = false;
+    GearReadInfo gearRead;
 
     bool needsCluster() const { return parkAssist || driverAlert; }
 };
@@ -60,6 +79,9 @@ class LayoutPolicy {
     long long rightWindowMs = ALLPLAY_RESTORE_DEFAULT_SECONDS * 1000;
     Layout restore = Layout::Off, saved = Layout::Off;
     bool camera = false, reversing = false, wantWide = false;
+    // Timestamp of a valid toolbar request received during slide-in. Keep
+    // it separate from wantWide so it cannot become a saved layout.
+    std::optional<long long> legacyFullRequested;
     bool lastWide = false, lastPark = false;
     long long lastForeground = -1000;
     long long deadline = 0, retry = 0, nextShrink = 0;
@@ -75,13 +97,26 @@ class LayoutPolicy {
         return gear == Gear::Park || gear == Gear::Drive;
     }
 
-    bool canShowRight(const WindowState &s) const {
-        return !camera && !reversing && !s.covered && s.allowed &&
-               s.gear != Gear::Unknown && s.gear != Gear::Reverse;
+    ExpandBlock rightBlock(const WindowState &s) const {
+        if (camera) return ExpandBlock::Popup;
+        if (reversing) return ExpandBlock::Reversing;
+        if (s.covered) return ExpandBlock::Covered;
+        if (!s.allowed) return ExpandBlock::AppNotAllowed;
+        if (s.gear == Gear::Unknown) return ExpandBlock::GearUnknown;
+        if (s.gear == Gear::Reverse) return ExpandBlock::GearReverse;
+        return ExpandBlock::Ready;
     }
 
-    bool canExpand(const WindowState &s) const {
-        return s.active && canShowRight(s) && !s.needsCluster() && fullWidthGear(s.gear);
+    bool canShowRight(const WindowState &s) const {
+        return rightBlock(s) == ExpandBlock::Ready;
+    }
+
+    bool canExpand(const WindowState &s, ExpandBlock *why = nullptr) const {
+        auto block = s.active ? rightBlock(s) : ExpandBlock::Inactive;
+        if (block == ExpandBlock::Ready && s.needsCluster()) block = ExpandBlock::NeedsCluster;
+        if (block == ExpandBlock::Ready && !fullWidthGear(s.gear)) block = ExpandBlock::WidthPolicy;
+        if (why) *why = block;
+        return block == ExpandBlock::Ready;
     }
 
     void rememberForeground(const WindowState &s, long long now) {
@@ -91,6 +126,7 @@ class LayoutPolicy {
     }
 
     void cancelRestore() {
+        legacyFullRequested.reset();
         wake = {};
         restore = Layout::Off;
         lastForeground = -1000;
@@ -106,6 +142,7 @@ class LayoutPolicy {
     }
 
     void interrupted(const WindowState &s, long long now) {
+        legacyFullRequested.reset();
         if (s.otherApp) {
             cancelRestore();
         } else if (wake.pending) {
@@ -208,6 +245,7 @@ class LayoutPolicy {
 
 public:
     Layout savedLayout() const { return saved; }
+    bool fullRequestPending() const { return legacyFullRequested.has_value(); }
 
     void configureRestore(bool enabled, unsigned seconds) {
         autoRestore = enabled;
@@ -242,10 +280,10 @@ public:
         cancelRestore();
     }
 
-    unsigned flags(const WindowState &s) const {
+    unsigned flags(const WindowState &s, ExpandBlock *why = nullptr) const {
         unsigned result = ALLPLAY_CONTROLS;
         if (s.wide) result |= ALLPLAY_WIDE;
-        if (canExpand(s)) result |= ALLPLAY_CAN_EXPAND;
+        if (canExpand(s, why)) result |= ALLPLAY_CAN_EXPAND;
         return result;
     }
 
@@ -266,6 +304,9 @@ public:
             resumeLayout(saved);
             return Action::Idle;
         }
+        if (legacyFullRequested && (request == ALLPLAY_SHRINK || s.presented || s.wide ||
+            now - *legacyFullRequested >= restoreTimeoutMs || !canExpand(s)))
+            legacyFullRequested.reset();
         if (wake.pending) {
             if (wake.readySince < 0 && s.screen == ScreenState::Ready) wake.readySince = now;
             if (camera || reversing || s.gear == Gear::Drive) wake.delayed = true;
@@ -336,8 +377,14 @@ public:
             else if (saved == Layout::Off && !s.wide && canShowRight(s)) saved = Layout::Right;
         }
         if (s.active && s.wide && !fullWidthGear(s.gear)) return shrink(now);
-        if (request == ALLPLAY_EXPAND && !s.wide && s.settled && canExpand(s))
-            return expand();
+        // Some hosts expose the toolbar before the right window has
+        // settled. Only defer timing, never a failed permission check.
+        if ((request == ALLPLAY_EXPAND || legacyFullRequested) && !s.presented &&
+            !s.wide && !s.otherApp && canExpand(s)) {
+            if (s.settled) return expand();
+            if (request == ALLPLAY_EXPAND) legacyFullRequested = now;
+            return Action::Idle;
+        }
         if (restore != Layout::Off) return restoreWindow(s, now);
         if (canExpand(s) && s.settled && !s.presented) {
             if (s.wide) {

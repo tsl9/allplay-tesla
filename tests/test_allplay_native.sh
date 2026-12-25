@@ -22,7 +22,7 @@ if [ "$mode" = --qtcar ]; then
     [ -r "$headers/QtCore/QString" ] && [ -r "$headers/QtGui/QApplication" ] ||
         { echo "Expected QtCore/QString and QtGui/QApplication in $headers" >&2; exit 1; }
     mesa=$(cd "${QEMU_MESA_DIR:-../qemu-port/initrd/initramfs/patch/qemu-mesa}" && pwd -P)
-    set -- -v "$headers:/headers:ro" -v "$mesa:/qemu/qemu-mesa:ro"
+    set -- -v "$headers:/headers:ro" -v "$mesa:/qemu/qemu-mesa:ro" --tmpfs /var/spool:mode=1777
     launcher_icon="$project/assets/allplay.png"
     if [ -n "${CARPLAY_ICON_PNG:-}" ]; then
         [ "$CARPLAY_ICON_PNG" -ef "$out/allplay.png" ] || cp "$CARPLAY_ICON_PNG" "$out/allplay.png"

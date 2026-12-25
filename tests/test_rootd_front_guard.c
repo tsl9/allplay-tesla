@@ -93,7 +93,43 @@ static void check_power_loss(void) {
     assert(g.attempts == 1);
 }
 
+static void check_phone_retry(void) {
+    AllplayAdapter a = {.index=0, .role=ADAPTER_FRONT, .address="01:02:03:04:05:06"};
+    PairedDevices list = {.adapter="01:02:03:04:05:06", .count=1,
+                          .items={{.id="02_00_00_00_00_01", .flags=DEVICE_IAP}}};
+    FrontPhoneRetry retry = {0};
+    char id[DEVICE_ID_SIZE];
+    rootd_front_phone_arm(&retry, &a, &list, false, 1000);
+    ++a.index;
+    assert(rootd_front_phone_take(&retry, &a, 30000, id) && !strcmp(id, list.items[0].id));
+    assert(!rootd_front_phone_take(&retry, &a, 30001, id)); // never loop on failure
+    list.items[0].flags |= DEVICE_BLOCKED;
+    rootd_front_phone_arm(&retry, &a, &list, false, 1000);
+    assert(!rootd_front_phone_take(&retry, &a, 30000, id)); // already blocked before repair
+    rootd_front_phone_arm(&retry, &a, &list, true, 1000);
+    assert(rootd_front_phone_take(&retry, &a, 30000, id));
+    rootd_front_phone_arm(&retry, &a, &list, true, 1000);
+    assert(!rootd_front_phone_take(&retry, &a, 61000, id));
+    rootd_front_phone_arm(&retry, &a, &list, true, 1000);
+    a.address[16] = '7';
+    assert(!rootd_front_phone_take(&retry, &a, 2000, id));
+    a.address[16] = '6';
+    assert(!rootd_front_phone_take(&retry, &a, 3000, id));
+    a.direct_qca = true;
+    rootd_front_phone_arm(&retry, &a, &list, true, 1000);
+    assert(!retry.id[0]);
+    a.direct_qca = false;
+    list.count = 2;
+    rootd_front_phone_arm(&retry, &a, &list, true, 1000);
+    assert(!retry.id[0]);
+    list.count = 1;
+    list.items[0].flags |= DEVICE_REMOVING;
+    rootd_front_phone_arm(&retry, &a, &list, true, 1000);
+    assert(!retry.id[0]);
+}
+
 int main(void) {
+    check_phone_retry();
     check_power_loss();
     assert(rootd_front_stationary("\"P\"", "\"0.000\""));
     assert(rootd_front_stationary("\"P\"", "\"0\""));

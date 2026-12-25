@@ -42,6 +42,9 @@ bool rootd_adapter_front_info(DBusConnection *bus, const AllplayAdapter *adapter
 bool rootd_adapter_front_marker(const AllplayAdapter *adapter);
 // Uncertain identity, missing properties and incomplete inventories are never idle.
 bool rootd_adapter_front_idle(DBusConnection *bus, const AllplayAdapter *adapter);
+// One request to the native front stack, never a BlueZ policy or bond change.
+// The caller must first confirm bluez-tcu and select a specific paired phone.
+bool rootd_adapter_front_reconnect(DBusConnection *bus, const AllplayAdapter *adapter, const char *id);
 typedef enum { ADAPTER_UUID_FAILED, ADAPTER_UUID_OK, ADAPTER_UUID_BUSY } AdapterUuidResult;
 // Replace the advertised UUID or ensure it is absent. BUSY leaves the
 // controller usable and the caller can retry without re-registering profiles.

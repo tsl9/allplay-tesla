@@ -95,7 +95,7 @@ DisplayView *LoadPlugin(void *, DisplayView *parent) noexcept {
         view->autoResizeToParent({0, 0, 100, 100});
 #endif
 #ifdef ALLPLAY_QTCAR_NATIVE
-        installAllPlayLayout(static_cast<AppWindow *>(parent), view.get());
+        installAllPlayLayout(static_cast<AppWindow *>(parent), view.get(), libs.gui);
         std::fprintf(stderr, "%s: external layer, XDamage, no app header\n", windowName);
 #endif
         return view.release();

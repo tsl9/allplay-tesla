@@ -138,9 +138,9 @@ static bool sync_switch(SettingsSwitch *s, int actual, unsigned mask, unsigned b
     // The other switch may still be occupying rootd's serial command loop.
     if (!pending && s->wait_until && actual != s->on && (mask || now < s->wait_until))
         return false;
-    // On viewer restart there is no local request. Display the reported
-    // value even if the service is in the middle of a transition.
-    bool keep = pending && (s->wait_until || s->pending);
+    // Bluetooth recovery reports off while it re-registers the controller.
+    // Preserve a known on position until recovery finishes or the user cancels.
+    bool keep = pending && (s->wait_until || s->pending || (bit == 1 && s->on));
     bool on = (keep || actual < 0) ? s->on : actual != 0;
     // A viewer opened during startup shows the reported off position. Keep
     // the startup label across polls unless the user requests off.
@@ -249,7 +249,7 @@ static int hotspot_info_height(const AllPlaySettings *s) {
 }
 
 static int advanced_height(const AllPlaySettings *s) {
-    return ADVANCED_ROW_H * (s->native ? 4 : 2) + hotspot_info_height(s);
+    return ADVANCED_ROW_H * (s->native ? 5 : 2) + hotspot_info_height(s);
 }
 
 // The original settings page defines the initial scale and top inset.
@@ -448,11 +448,15 @@ static SettingsAction advanced_action(const AllPlaySettings *s, double x, double
     y -= hotspot_info_height(s);
     if (y < 2 * ADVANCED_ROW_H) return SETTINGS_DISABLED;
     if (y < 3 * ADVANCED_ROW_H) return SETTINGS_AUTO_RESTORE;
-    x -= DELAY_X;
-    if (x >= -3*DELAY_STEP/2 && x < -DELAY_STEP/2 && s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS)
-        return SETTINGS_DELAY_DECREASE;
-    if (x >= DELAY_STEP/2 && x < 3*DELAY_STEP/2 && s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS)
-        return SETTINGS_DELAY_INCREASE;
+    if (y < 4 * ADVANCED_ROW_H) {
+        x -= DELAY_X;
+        if (x >= -3*DELAY_STEP/2 && x < -DELAY_STEP/2 &&
+            s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS) return SETTINGS_DELAY_DECREASE;
+        if (x >= DELAY_STEP/2 && x < 3*DELAY_STEP/2 &&
+            s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS) return SETTINGS_DELAY_INCREASE;
+        return SETTINGS_DISABLED;
+    }
+    if (y < 5 * ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
     return SETTINGS_DISABLED;
 }
 
@@ -607,6 +611,10 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
             --s->restore_seconds;
         if (action == SETTINGS_DELAY_INCREASE && s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS)
             ++s->restore_seconds;
+        break;
+    case SETTINGS_GEOFENCE:
+        if (!s->native || !s->open || searching(s) || s->confirm_id[0]) break;
+        s->geofence = !s->geofence;
         break;
     case SETTINGS_VA_BLOCK_ON:
     case SETTINGS_VA_BLOCK_OFF:
@@ -1038,6 +1046,21 @@ static void draw_sim_share(cairo_t *c, const AllPlaySettings *s, int y) {
     label(c, status, SWITCH_X - 206, y, 22, false, tint == FAILED ? FAILED : SECONDARY);
 }
 
+static void draw_geofence(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    cairo_arc(c, 0, -5, 12, 0, tau);
+    cairo_stroke(c);
+    cairo_arc(c, 0, -5, 4, 0, tau);
+    cairo_stroke(c);
+    cairo_move_to(c, -9, 4);
+    cairo_line_to(c, 0, 18);
+    cairo_line_to(c, 9, 4);
+    cairo_stroke(c);
+    cairo_restore(c);
+    label(c, "解除服务模式地理围栏", 188, y, 30, true, INK);
+    draw_switch(c, y, s->geofence);
+}
+
 static void draw_auto_restore(cairo_t *c, const AllPlaySettings *s, int y) {
     begin_advanced_icon(c, y);
     carplay_rounded(c, 0, 0, 38, 30, 5);
@@ -1100,6 +1123,9 @@ static void advanced_settings(cairo_t *c, const AllPlaySettings *s) {
     top += ADVANCED_ROW_H;
     divider(c, top);
     draw_restore_delay(c, s, top + ADVANCED_ROW_H/2);
+    top += ADVANCED_ROW_H;
+    divider(c, top);
+    draw_geofence(c, s, top + ADVANCED_ROW_H/2);
 }
 
 static void devices(cairo_t *c, const AllPlaySettings *s) {

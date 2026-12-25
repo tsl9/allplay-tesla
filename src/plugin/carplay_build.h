@@ -28,7 +28,7 @@ bool matches_build_id(const unsigned char *id, size_t length, const char *expect
     return true;
 }
 
-struct Libraries { bool framework, qtcore, gui; };
+struct Libraries { bool framework, qtcore; ElfW(Addr) gui; };
 int check_build(dl_phdr_info *lib, size_t, void *argument) {
     auto &found = *static_cast<Libraries *>(argument);
     for (int i = 0; i < lib->dlpi_phnum; ++i) {
@@ -46,7 +46,7 @@ int check_build(dl_phdr_info *lib, size_t, void *argument) {
             if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 &&
                 !std::memcmp(p, "GNU", 4)) {
                 const unsigned char *id = p + name;
-                found.gui |= matches_build_id(id, note.n_descsz, gui_id);
+                if (matches_build_id(id, note.n_descsz, gui_id)) found.gui = lib->dlpi_addr;
                 found.framework |= matches_build_id(id, note.n_descsz, framework_id);
                 found.qtcore |= matches_build_id(id, note.n_descsz, qtcore_id);
             }

@@ -33,6 +33,16 @@ struct Dict : DBusMessageIter {
         Dict variant(item, DBUS_TYPE_VARIANT, sig);
         variant.put(*sig, &value);
     }
+    void strings(const char *name, const Services &values) {
+        Dict item(*this, DBUS_TYPE_DICT_ENTRY);
+        item.put(DBUS_TYPE_STRING, &name);
+        Dict variant(item, DBUS_TYPE_VARIANT, "as");
+        Dict array(variant, DBUS_TYPE_ARRAY, "s");
+        for (const auto &value : values) {
+            const char *s = value.c_str();
+            array.put(DBUS_TYPE_STRING, &s);
+        }
+    }
 };
 
 template<class Fill> void object(Dict &objects, const char *path, const char *iface, Fill fill) {
@@ -58,6 +68,15 @@ struct AdapterBus : Bluez {
     dbus_bool_t abnormal = false, powered = true, scanning = false;
     dbus_bool_t phone = false, mediaActive = false, connected = false;
     bool missingConnection = false, missingAdapter = false, replaceNative = false;
+    struct {
+        const char *id = nullptr, *address = "02:00:00:00:00:01", *parent = testAdapter.path;
+        Services ids, uuids{media, PHONE_IAP_UUID};
+        dbus_bool_t paired = true, bonded = true, trusted = true, blocked = true;
+        dbus_bool_t nativePaired = true, nativeTrusted = true;
+        std::string missing, deny;
+        bool replaceOwner = false, checkedPair = false, checkedTrust = false;
+        unsigned connects = 0;
+    } peer;
 
     AdapterBus() { std::strcpy(adapter.owner, dbus_bus_get_unique_name(bus)); }
     ~AdapterBus() { closeBus(replacement); closeBus(caller); }
@@ -90,6 +109,7 @@ struct AdapterBus : Bluez {
             props.prop("adapterAbnormal", "b", abnormal);
             props.prop("phoneConnected", "b", phone);
             props.prop("mediaplayerConnected", "b", mediaActive);
+            if (peer.id && peer.missing != "deviceIds") props.strings("deviceIds", peer.ids);
         } else {
             CHECK(!std::strcmp(iface, "org.bluez.Adapter1") &&
                   dbus_message_has_path(m, adapter.path) && dbus_message_has_destination(m, bluez));
@@ -121,12 +141,50 @@ struct AdapterBus : Bluez {
                 p.prop("Connected", "b", dbus_bool_t(true));
             });
             object(objects, device, "org.bluez.Device1", [&](Dict &p) {
-                p.prop("Adapter", "o", adapter.path);
-                p.prop("Paired", "b", dbus_bool_t(false));
+                if (peer.missing != "Adapter") p.prop("Adapter", "o", peer.parent);
                 if (!missingConnection) p.prop("Connected", "b", connected);
+                if (!peer.id) return p.prop("Paired", "b", dbus_bool_t(false));
+                if (peer.missing != "Address") p.prop("Address", "s", peer.address);
+                if (peer.missing != "Paired") p.prop("Paired", "b", peer.paired);
+                if (peer.missing != "Bonded") p.prop("Bonded", "b", peer.bonded);
+                if (peer.missing != "Trusted") p.prop("Trusted", "b", peer.trusted);
+                if (peer.missing != "Blocked") p.prop("Blocked", "b", peer.blocked);
+                p.prop("Class", "u", dbus_uint32_t(0x0200));
+                p.strings("UUIDs", peer.uuids);
             });
             if (!missingAdapter)
                 object(objects, adapter.path, "org.bluez.Adapter1", [&](Dict &p) { adapterProps(p); });
+            if (peer.replaceOwner) {
+                // The sampled stack stays reachable under its old unique name.
+                peer.replaceOwner = false;
+                CHECK(dbus_bus_release_name(replacement, nativeStack, nullptr) == DBUS_RELEASE_NAME_REPLY_RELEASED);
+                CHECK(dbus_bus_request_name(bus, nativeStack, DBUS_NAME_FLAG_DO_NOT_QUEUE, nullptr) ==
+                      DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER);
+            }
+        }
+        return reply;
+    }
+
+    DBusMessage *nativePhone(DBusConnection *service, DBusMessage *m) {
+        CHECK(peer.id && service == replacement && dbus_message_has_path(m, "/BluetoothStack"));
+        CHECK(!dbus_message_get_auto_start(m) && dbus_message_has_destination(m, dbus_bus_get_unique_name(service)));
+        const char *id;
+        CHECK(dbus_message_has_signature(m, "s") &&
+              dbus_message_get_args(m, nullptr, DBUS_TYPE_STRING, &id, DBUS_TYPE_INVALID));
+        CHECK(!std::strcmp(id, peer.id)); // Preserve the raw ID returned by btd.
+        const std::string method = dbus_message_get_member(m);
+        if (method == "devicePaired") peer.checkedPair = true;
+        else if (method == "deviceTrusted") peer.checkedTrust = true;
+        else {
+            CHECK(method == "connectDevice" && peer.checkedPair && peer.checkedTrust);
+            CHECK(++peer.connects == 1);
+        }
+        if (peer.deny == method) return dbus_message_new_error(m, DBUS_ERROR_ACCESS_DENIED, "mock denied");
+        auto *reply = dbus_message_new_method_return(m);
+        CHECK(reply);
+        if (method != "connectDevice") {
+            dbus_bool_t value = method == "devicePaired" ? peer.nativePaired : peer.nativeTrusted;
+            CHECK(dbus_message_append_args(reply, DBUS_TYPE_BOOLEAN, &value, DBUS_TYPE_INVALID));
         }
         return reply;
     }
@@ -207,8 +265,9 @@ struct AdapterBus : Bluez {
                             const bool query = dbus_message_is_method_call(m,
                                 "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
                             const bool all = dbus_message_is_method_call(m, DBUS_INTERFACE_PROPERTIES, "GetAll");
-                            CHECK(query || all || dbus_message_has_path(m, adapter.path));
-                            auto *reply = query ? inventory(m) : all ? getAll(m) :
+                            const bool native = dbus_message_has_interface(m, nativeStack);
+                            CHECK(query || all || native || dbus_message_has_path(m, adapter.path));
+                            auto *reply = query ? inventory(m) : all ? getAll(m) : native ? nativePhone(c, m) :
                                 dbus_message_is_method_call(m, DBUS_INTERFACE_PROPERTIES, "Get")
                                     ? getProperty(c, m) : setPolicy(c, m);
                             CHECK(reply && dbus_connection_send(c, reply, nullptr));
@@ -299,6 +358,77 @@ struct AdapterBus : Bluez {
         CHECK(!close(dir) && !rmdir(temp));
     }
 
+    void testReconnect() {
+        // The front stack has just restarted on a separate bus connection.
+        // Only its owner may be asked to reconnect the previously known phone.
+        auto check = [&](bool expected = false, const char *id = "02_00_00_00_00_01") {
+            peer.checkedPair = peer.checkedTrust = false;
+            peer.connects = 0;
+            serveAdapter([&] { CHECK(rootd_adapter_front_reconnect(caller, &adapter, id) == expected); });
+            CHECK(peer.connects == unsigned(expected || peer.deny == "connectDevice"));
+        };
+        for (auto id : {"020000000001", "02:00:00:00:00:01"}) {
+            peer.id = id;
+            peer.ids = {"020000000002", id};
+            check(true);
+        }
+        for (auto method : {"devicePaired", "deviceTrusted", "connectDevice"}) {
+            peer.deny = method;
+            check();
+        }
+        peer.deny.clear();
+        for (auto absent : {"deviceIds", "Address", "Adapter", "Paired", "Bonded", "Trusted", "Blocked"}) {
+            peer.missing = absent;
+            check();
+        }
+        peer.missing.clear();
+        for (auto *required : {&peer.paired, &peer.bonded, &peer.trusted, &peer.blocked,
+                               &peer.nativePaired, &peer.nativeTrusted, &powered}) {
+            *required = false;
+            check();
+            *required = true;
+        }
+        for (auto *busy : {&phone, &mediaActive, &connected, &scanning, &abnormal}) {
+            *busy = true;
+            check();
+            *busy = false;
+        }
+        missingConnection = true;
+        check();
+        missingConnection = false;
+        peer.uuids = {media};
+        check();
+        peer.uuids = {PHONE_IAP_UUID};
+        peer.ids = {"020000000002"};
+        check();
+        peer.ids = {peer.id, "020000000001"}; // Two native IDs normalize to the same address.
+        check();
+        peer.ids = {peer.id};
+        check(false, "02_00_00_00_00_99");
+        peer.address = "02:00:00:00:00:02";
+        check();
+        peer.address = peer.id;
+        peer.parent = "/org/bluez/hci120";
+        check();
+        peer.parent = adapter.path;
+        nativeMac = "02:00:00:AB:CD:02";
+        check();
+        nativeMac = testAdapter.address;
+        adapter.role = ADAPTER_REAR;
+        check();
+        adapter.role = ADAPTER_FRONT;
+        for (auto *other : {&adapter.native_bcm, &adapter.direct_qca}) {
+            *other = true;
+            check();
+            *other = false;
+        }
+        check(true);
+        peer.replaceOwner = true;
+        check();
+        CHECK(!peer.replaceOwner);
+        peer.id = nullptr;
+    }
+
     void testFront() {
         front(0, false); // rear
         adapter.role = ADAPTER_FRONT;
@@ -364,6 +494,7 @@ struct AdapterBus : Bluez {
         front(0, true); // Old native sample rejected, fresh idle check uses the new owner.
         replaceNative = false;
         front(50000, true);
+        testReconnect();
     }
 
     void find(int expected, Fault failure = Fault::None) {
@@ -431,5 +562,5 @@ int main(int argc, char **argv) {
     b.policy(false, 0, Fault::ReplaceOwner);
     b.live(0); // The replacement returns the same address but has a different bus name.
     b.front(0, false);
-    std::puts("PASS BlueZ controller identity and service allowlist preservation");
+    std::puts("PASS BlueZ controller identity, service allowlist and native front phone reconnect");
 }

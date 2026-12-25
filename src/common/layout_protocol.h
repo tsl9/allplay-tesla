@@ -12,6 +12,9 @@ enum { ALLPLAY_OTA_NATIVE, ALLPLAY_OTA_MISSING, ALLPLAY_OTA_HIDDEN, ALLPLAY_OTA_
 // These preferences survive either process restarting on this display.
 #define ALLPLAY_LAST_LAYOUT_ATOM "_ALLPLAY_LAST_LAYOUT_V1" // 1 right, 2 full
 #define ALLPLAY_RESTORE_ATOM "_ALLPLAY_RESTORE_V1" // [auto restore on entry, delay in seconds]
+// Viewer-owned preference. One means enable the in-process service-mode
+// geofence hook; zero or missing keeps the original QtCar check.
+#define ALLPLAY_GEOFENCE_ATOM "_ALLPLAY_GEOFENCE_V1" // [enabled]
 enum {
     ALLPLAY_RESTORE_MIN_SECONDS = 1,
     ALLPLAY_RESTORE_MAX_SECONDS = 10,

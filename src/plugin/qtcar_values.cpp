@@ -38,11 +38,16 @@ template<class Holder> QVariant read(QObject *object) {
 }
 }
 
-QObject *findQtCarValue(const char *name) {
+QObject *findQtCarValue(const char *name, const char **origin) {
     // Callers only pass literal names of QtCar data values. Some builds
     // register a different internal path from the public symbol name.
     auto *value = DataValueManager::instance()->findValue(QString::fromLatin1(name));
-    if (!value) value = static_cast<QObject *>(dlsym(RTLD_DEFAULT, name));
+    if (value) {
+        if (origin) *origin = "registry";
+        return value;
+    }
+    value = static_cast<QObject *>(dlsym(RTLD_DEFAULT, name));
+    if (origin) *origin = value ? "symbol" : "missing";
     return value;
 }
 
@@ -90,8 +95,10 @@ QVariant readQtCarValue(const char *name, const char **issue) {
         return read<MessageDisplayStateDataValueDataHolder>(value);
     if (value->inherits("AutopilotHandsOnStateDataValue"))
         return read<AutopilotHandsOnStateDataValueDataHolder>(value);
+#ifndef ALLPLAY_QTCAR_2026_2_11
     if (value->inherits("ADDWSystemStatusDataValue"))
         return read<ADDWSystemStatusDataValueDataHolder>(value);
+#endif
     if (value->inherits("DDAWSystemStatusDataValue"))
         return read<DDAWSystemStatusDataValueDataHolder>(value);
     if (issue) *issue = "unsupported_type";

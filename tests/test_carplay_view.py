@@ -554,6 +554,31 @@ def check_wireless_labels(pixmap, bluetooth, hotspot, publish, switches, on, off
     assert progress() == starting
     request_bluetooth(b"on")
     wait_for(lambda: switches() == (on, on))
+    publish("1 1 0", "3 1 3")
+    wait_for(lambda: labels()[0] == front[0] and ink(progress()) == "blank")
+
+    # Firmware recovery withdraws advertising while the controller restarts.
+    # Keep a previously enabled switch on until rootd confirms the outcome.
+    publish("0 1 1", "-1 0 3")
+    wait_for(lambda: progress() == starting)
+    assert switches() == (on, on)
+    publish("0 1 1", "12 2 3")
+    wait_for(lambda: labels()[0] == rear[0])
+    assert switches() == (on, on)
+    publish("1 1 0", "12 2 3")
+    wait_for(lambda: ink(progress()) == "blank")
+    assert switches() == (on, on)
+
+    publish("0 1 1", "-1 0 3")
+    wait_for(lambda: progress() == starting)
+    publish("0 1 0", "-2 0 3")
+    wait_for(lambda: switches() == (off, on) and ink(labels()[0]) == "red")
+
+    # A tap during another recovery still cancels startup.
+    publish("1 1 0", "12 2 3")
+    wait_for(lambda: switches() == (on, on))
+    publish("0 1 1", "12 2 3")
+    wait_for(lambda: progress() == starting)
     request_bluetooth(b"off")
     wait_for(lambda: switches() == (off, on))
     switching = progress()
@@ -1006,7 +1031,7 @@ def check_settings(mode, name, height):
                 wait_for(lambda: switches() == (on, on))
                 # Receiving a fresh Bluetooth value must not roll the
                 # hotspot back while the request is in transit or pending.
-                publish("0 0 1")
+                publish("0 0 0")
                 wait_for(lambda: switches() == (off, on))
                 publish("1 0 2")
                 wait_for(lambda: switches() == (on, on))
@@ -1043,12 +1068,14 @@ def check_settings(mode, name, height):
 def check_restore_settings():
     root = x11.XDefaultRootWindow(display)
     restore = x11.XInternAtom(display, b"_ALLPLAY_RESTORE_V1", False)
+    geofence = x11.XInternAtom(display, b"_ALLPLAY_GEOFENCE_V1", False)
     layout = x11.XInternAtom(display, b"_ALLPLAY_LAYOUT_V1", False)
     cardinal = 6
     on, off = 0x21B667, 0xC7C9CD
     enabled, disabled = 0xE5F5EB, 0xEDEEF0
     # Centers measured from the bottom of the fully scrolled page.
-    switch, minus, plus = (1030, 134), (850, 54), (1030, 54)
+    switch, minus, plus = (1030, 214), (850, 134), (1030, 134)
+    geofence_switch = (1030, 54)
 
     def publish(atom, *values):
         data = (c.c_ulong * len(values))(*values)
@@ -1067,6 +1094,20 @@ def check_restore_settings():
                 return tuple((c.c_ulong * 2).from_address(buf.value))
             finally:
                 x11.XFree(buf)
+
+    def geofence_preference():
+        kind, fmt, n, extra = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong()
+        buf = c.c_void_p()
+        assert x11.XGetWindowProperty(display, root, geofence, 0, 1, False, cardinal,
+                                      c.byref(kind), c.byref(fmt), c.byref(n),
+                                      c.byref(extra), c.byref(buf)) == 0
+        if not buf:
+            return None
+        try:
+            assert (kind.value, fmt.value, n.value, extra.value) == (cardinal, 32, 1, 0)
+            return (c.c_ulong * 1).from_address(buf.value)[0]
+        finally:
+            x11.XFree(buf)
 
     @contextmanager
     def settings(wide=False, check_drag=False):
@@ -1100,7 +1141,7 @@ def check_restore_settings():
 
                 def color(control):
                     cx, cy = x + control[0], height - control[1]
-                    if control == switch:
+                    if control == switch or control == geofence_switch:
                         return pixel(pixmap, cx, cy + 18)
                     return pixel(pixmap, cx + 12, cy + 12)
 
@@ -1114,7 +1155,7 @@ def check_restore_settings():
                 def bottom():
                     wait_for(lambda: pixel(pixmap, x + 1030, y + 250) == off and
                              pixel(pixmap, x + 1030, y + 364) == off)
-                    drag(1030, y + 246, y + 46)  # Begin over Bluetooth.
+                    drag(1030, y + 246, y - 34)  # Begin over Bluetooth.
                     wait_for(lambda: color(switch) in (on, off) and color(plus) in (enabled, disabled))
 
                 bottom()
@@ -1123,7 +1164,7 @@ def check_restore_settings():
                     for cx, margin in (switch, minus, plus):
                         start = height - margin
                         drag(cx, start, start + 30, back=True)
-                    drag(switch[0], height - 234, height - 4)
+                    drag(switch[0], height - 284, height - 4)
                     bottom()  # Also proves the Bluetooth switch stayed off.
                     assert preferences() is None
                 yield tap, color
@@ -1137,6 +1178,7 @@ def check_restore_settings():
 
     try:
         x11.XDeleteProperty(display, root, restore)
+        x11.XDeleteProperty(display, root, geofence)
         with settings(check_drag=True) as (tap, color):
             assert color(switch) == on and preferences() is None
             tap(switch)
@@ -1148,9 +1190,19 @@ def check_restore_settings():
             wait_for(lambda: color(switch) == on)
             assert color(minus) == disabled and color(plus) == enabled
             assert preferences() == (1, 1)
+            assert geofence_preference() is None and color(geofence_switch) == off, (
+                geofence_preference(), hex(color(geofence_switch)))
+            tap(geofence_switch)
+            wait_for(lambda: color(geofence_switch) == on and geofence_preference() == 1)
+            tap(geofence_switch)
+            wait_for(lambda: color(geofence_switch) == off and geofence_preference() == 0)
+        publish(geofence, 1)
         # Replacing the viewer while full screen must restore both values.
         with settings(wide=True) as (tap, color):
             assert color(switch) == on and color(minus) == disabled
+            assert color(geofence_switch) == on
+            tap(geofence_switch)
+            wait_for(lambda: color(geofence_switch) == off and geofence_preference() == 0)
             tap(plus)
             wait_for(lambda: preferences() == (1, 2))
             for _ in range(9):  # One extra tap at the upper limit.
@@ -1159,7 +1211,9 @@ def check_restore_settings():
             wait_for(lambda: color(switch) == off)
             assert color(minus) == enabled and color(plus) == disabled
             assert preferences() == (0, 10)
+        publish(geofence, 2)
         with settings() as (tap, color):
+            assert color(geofence_switch) == off
             assert color(switch) == off and color(plus) == disabled
             tap(minus)
             wait_for(lambda: preferences() == (0, 9))
@@ -1172,6 +1226,7 @@ def check_restore_settings():
                 assert preferences() == (0, 5)
     finally:
         x11.XDeleteProperty(display, root, restore)
+        x11.XDeleteProperty(display, root, geofence)
         x11.XDeleteProperty(display, root, layout)
         x11.XSync(display, False)
     print("OK: advanced settings scrolling, automatic restore, 1–10 second delay and viewer restart")

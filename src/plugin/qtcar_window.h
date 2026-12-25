@@ -2,6 +2,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QSize>
 #include <QtCore/QString>
+#include <cstdint>
 
 // Declarations shared by the native QtCar adapter translation units. These
 // are handles to host objects. Do not reproduce or access any data members.
@@ -42,7 +43,7 @@ public:
     bool appIsAllowed() const;
 };
 
-void installAllPlayLayout(AppWindow *window, DisplayView *content);
+void installAllPlayLayout(AppWindow *window, DisplayView *content, std::uintptr_t guiBase);
 
 namespace allplay {
 bool placeBelowBlindSpot(DisplayView *center, DisplayView *content);

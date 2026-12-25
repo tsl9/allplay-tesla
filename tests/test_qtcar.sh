@@ -63,6 +63,10 @@ if [ "$1" != 0 ]; then
     grep -Fq "from $root/AllPlayView/libAllPlayView.so " "$log"
     grep -Fq "bound AllPlayView xid=$1" "$log"
     grep -Fq "AllPlay: layout controller ready, window signals=1" "$log"
+    grep -Fq '[AllPlayRequest] source=poll count=2' "$log"
+    awk '/\[AllPlayRequest\] command=expand / { order = order "E" }
+         /\[AllPlayRequest\] command=shrink / { order = order "S" }
+         END { exit (order != "ES") }' "$log"
     grep -Fq "AllPlay: blind spot visibility signal=1" "$log"
     grep -F "PASS native layers: cluster < AllPlay 1920x1040 < climate and driver menu < camera" "$log"
     grep -Fq "AllPlay: park assist signal=1" "$log"

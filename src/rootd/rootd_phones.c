@@ -91,6 +91,10 @@ static void publish(const char *path, gid_t group, PairedDevices *list, const Al
     }
 }
 
+const PairedDevices *rootd_phones_previous(void) {
+    return published ? &previous : NULL;
+}
+
 void rootd_phones_close(const char *path) {
     unlink(path);
     published = false;

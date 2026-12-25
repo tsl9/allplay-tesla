@@ -15,7 +15,7 @@ function(allplay_appbox_offset name expected)
 endfunction()
 
 add_library(allplay_appbox_offsets INTERFACE)
-set(profile "${CMAKE_CURRENT_LIST_DIR}/qtcar.appbox")
+set(profile "${ALLPLAY_UI_PROFILE_DIR}/qtcar.appbox")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${profile}")
 file(STRINGS "${profile}" fields)
 foreach(field IN LISTS fields)

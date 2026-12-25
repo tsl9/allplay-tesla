@@ -6,7 +6,7 @@ class QObject;
 
 namespace allplay {
 class VehicleLink;
-QObject *findQtCarValue(const char *name);
+QObject *findQtCarValue(const char *name, const char **origin = nullptr);
 QVariant readQtCarValue(const char *name, const char **issue = nullptr);
 // Only undo changes made to the same native reminder flag by this view.
 class UpdatePromptSuppression {

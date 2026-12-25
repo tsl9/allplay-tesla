@@ -1,5 +1,6 @@
 // Exercise the QtCar window policy with a simulated clock, without Qt or X11.
 #include "layout_policy.h"
+#include "expand_trace.h"
 #include "driver_alerts.h"
 #include <cstdio>
 #include <cstdlib>
@@ -49,6 +50,139 @@ void gearStripTimeout() {
     CHECK(t.expired(d, true, true, false, 257500));
 }
 
+void expansionDiagnostics() {
+    LayoutPolicy p;
+    ExpandTrace trace;
+    auto s = parked();
+    FILE *log = std::tmpfile();
+    CHECK(log);
+    auto record = [&](long long now, ExpandBlock expected, bool wait = false) {
+        ExpandBlock reason;
+        const auto flags = p.flags(s, &reason) | ALLPLAY_MULTITOUCH;
+        CHECK(reason == expected);
+        CHECK(bool(flags & ALLPLAY_CAN_EXPAND) == (expected == ExpandBlock::Ready));
+        trace.record(s, reason, flags, 9, wait, false, !wait && flags != 9, now, log);
+    };
+    s.active = false;
+    record(0, ExpandBlock::Inactive);
+    s.active = s.covered = true;
+    record(10, ExpandBlock::Covered);
+    const auto length = std::ftell(log);
+    record(15009, ExpandBlock::Covered);
+    CHECK(std::ftell(log) == length);
+    record(15010, ExpandBlock::Covered);
+    CHECK(std::ftell(log) > length);
+    s.covered = s.allowed = false;
+    record(15011, ExpandBlock::AppNotAllowed);
+    s.allowed = s.driverAlert = true;
+    record(15012, ExpandBlock::NeedsCluster);
+    s.driverAlert = false;
+    s.gear = Gear::Unknown;
+    record(15013, ExpandBlock::GearUnknown);
+    s.gear = Gear::Neutral;
+    record(15014, ExpandBlock::WidthPolicy);
+    s = parked();
+    p.cameraShown(s, 15015);
+    record(15015, ExpandBlock::Popup);
+    p.cameraDismissed(15016);
+    s.settled = false;
+    record(15016, ExpandBlock::Ready, true);
+    record(15017, ExpandBlock::Ready);
+    s.wide = true;
+    record(15018, ExpandBlock::Ready);
+    std::rewind(log);
+    char buf[512];
+    auto checkLog = [&](const char *text) {
+        CHECK(std::fgets(buf, sizeof buf, log));
+        const std::string line(buf);
+        CHECK(line.find(text) != std::string::npos);
+        for (const char *key : {"gear=", "speed=", "assist=", "driver_alert="})
+            CHECK(line.find(key) == std::string::npos);
+    };
+    checkLog("firstBlock=inactive");
+    checkLog("firstBlock=covered");
+    checkLog("t_ms=15010");
+    checkLog("firstBlock=appNotAllowed");
+    checkLog("firstBlock=needsCluster");
+    checkLog("firstBlock=gearUnknown");
+    checkLog("firstBlock=fullWidthGear");
+    checkLog("firstBlock=overlay");
+    checkLog("candidate=11 previous=9 effective=9 delivery=waitingSize button=disabled");
+    checkLog("effective=11 delivery=publish button=expand");
+    checkLog("effective=15 delivery=publish button=shrink");
+    CHECK(!std::fgets(buf, sizeof buf, log));
+    std::fclose(log);
+}
+
+void gearDiagnostics() {
+    LayoutPolicy policy;
+    ExpandTrace trace([](int type) -> const char * {
+        return type == 2 ? "int" : type == 10 ? "QString" : nullptr;
+    });
+    FILE *log = std::tmpfile();
+    CHECK(log);
+    auto s = parked();
+    long long now = 0;
+    auto record = [&](ExpandBlock expected) {
+        ExpandBlock reason;
+        const unsigned flags = policy.flags(s, &reason) | ALLPLAY_MULTITOUCH;
+        CHECK(reason == expected);
+        CHECK(flags == (expected == ExpandBlock::Ready ? 11u : 9u));
+        trace.record(s, reason, flags, 9, false, false, flags != 9, ++now, log);
+    };
+    // Same button and same firstBlock: path, type and nullness must each
+    // independently invalidate the trace snapshot.
+    s.gear = Gear::Unknown;
+    s.gearRead = {GearPath::ValidityRejected};
+    record(ExpandBlock::GearUnknown);
+    s.gearRead = {GearPath::InvalidVariant, 0, true};
+    record(ExpandBlock::GearUnknown);
+    s.gearRead = {GearPath::ConversionFailed, 10, false};
+    record(ExpandBlock::GearUnknown);
+    s.gearRead.typeId = 300;
+    record(ExpandBlock::GearUnknown);
+    s.gearRead.nullVariant = true;
+    record(ExpandBlock::GearUnknown);
+    s.gearRead = {GearPath::UnmappedCode, 2, false};
+    record(ExpandBlock::GearUnknown);
+
+    // Compare a direct sample to the normal update-before-publication path.
+    s.gear = Gear::Reverse;
+    s.gearRead = {GearPath::Mapped, 2, false};
+    record(ExpandBlock::GearReverse);
+    policy.update(s, 0, now);
+    record(ExpandBlock::Reversing);
+    s.gearRead = {GearPath::ReverseHelper};
+    record(ExpandBlock::Reversing);
+    s.gear = Gear::Unknown;
+    s.gearRead = {GearPath::ValidityRejected};
+    policy.update(s, 0, now);
+    record(ExpandBlock::Reversing);
+    s = parked();
+    policy.update(s, 0, now);
+    record(ExpandBlock::Ready);
+
+    std::rewind(log);
+    char line[512];
+    auto expect = [&](const char *part) {
+        CHECK(std::fgets(line, sizeof line, log));
+        CHECK(std::string(line).find(part) != std::string::npos);
+    };
+    expect("currentGear=isGearValidFalse qtTypeId=-1 qtType=notRead qtNull=-1");
+    expect("currentGear=invalidVariant qtTypeId=0");
+    expect("currentGear=toIntFailed qtTypeId=10 qtType=QString qtNull=0");
+    expect("qtTypeId=300 qtType=unknown qtNull=0");
+    expect("qtTypeId=300 qtType=unknown qtNull=1");
+    expect("currentGear=unmappedCode qtTypeId=2 qtType=int");
+    expect("firstBlock=gearReverse reversing=0 gearUnknown=0 gearReverse=1 currentGear=mapped");
+    expect("firstBlock=reversing reversing=1 gearUnknown=0 gearReverse=1 currentGear=mapped");
+    expect("currentGear=isGearReverseTrue qtTypeId=-1 qtType=notRead");
+    expect("firstBlock=reversing reversing=1 gearUnknown=1 gearReverse=0 currentGear=isGearValidFalse");
+    expect("firstBlock=none candidate=11");
+    CHECK(!std::fgets(line, sizeof line, log));
+    std::fclose(log);
+}
+
 void controls() {
     LayoutPolicy p;
     auto s = parked();
@@ -67,6 +201,86 @@ void controls() {
     CHECK(p.update(s, ALLPLAY_EXPAND, 50) == Action::Idle);
     s.wide = true;
     CHECK(p.update(s, ALLPLAY_SHRINK, 70) == Action::Idle);
+}
+
+void earlyFullRequest() {
+    auto s = parked();
+    s.settled = false;
+    LayoutPolicy p;
+    CHECK(p.flags(s) & ALLPLAY_CAN_EXPAND);
+    CHECK(p.update(s, ALLPLAY_EXPAND, 0) == Action::Idle);
+    CHECK(p.fullRequestPending() && !p.keepFullSurface(s));
+    CHECK(p.update(s, 0, 100) == Action::Idle);
+    CHECK(p.fullRequestPending() && p.savedLayout() == Layout::Off);
+    s.settled = true;
+    CHECK(p.update(s, 0, 300) == Action::Present);
+    CHECK(!p.fullRequestPending() && p.savedLayout() != Layout::Full);
+    s.presented = true;
+    CHECK(p.update(s, 0, 310) == Action::Idle);
+    s.wide = true;
+    CHECK(p.update(s, 0, 400) == Action::Idle);
+    CHECK(p.savedLayout() == Layout::Full);
+    CHECK(p.update(s, ALLPLAY_SHRINK, 410) == Action::Shrink);
+
+    // Two toolbar commands can be in the same X11 batch. Last intent wins.
+    LayoutPolicy batch;
+    s = parked();
+    s.settled = false;
+    CHECK(batch.update(s, ALLPLAY_EXPAND, 0) == Action::Idle);
+    CHECK(batch.update(s, ALLPLAY_SHRINK, 0) == Action::Idle);
+    CHECK(!batch.fullRequestPending());
+    s.settled = true;
+    CHECK(batch.update(s, 0, 100) == Action::Idle);
+    s.settled = false;
+    CHECK(batch.update(s, ALLPLAY_EXPAND, 200) == Action::Idle);
+    CHECK(batch.update(s, 0, 10199) == Action::Idle);
+    CHECK(batch.fullRequestPending());
+    s.settled = true;
+    CHECK(batch.update(s, 0, 10200) == Action::Idle);
+    CHECK(!batch.fullRequestPending());
+}
+
+void cancelEarlyFullRequest() {
+    auto opening = parked();
+    opening.settled = false;
+    auto interrupted = [&](auto change) {
+        LayoutPolicy p;
+        CHECK(p.update(opening, ALLPLAY_EXPAND, 0) == Action::Idle);
+        CHECK(p.fullRequestPending());
+        auto next = parked();
+        change(next);
+        CHECK(p.update(next, 0, 100) != Action::Present);
+        CHECK(!p.fullRequestPending());
+        CHECK(p.update(parked(), 0, 200) != Action::Present);
+        // A blocked request must not be saved for when the gate clears.
+        LayoutPolicy blocked;
+        next.settled = false;
+        CHECK(blocked.update(next, ALLPLAY_EXPAND, 0) != Action::Present);
+        CHECK(!blocked.fullRequestPending());
+        CHECK(blocked.update(parked(), 0, 100) != Action::Present);
+    };
+    interrupted([](WindowState &s) { s.allowed = false; });
+    interrupted([](WindowState &s) { s.active = false; });
+    interrupted([](WindowState &s) { s.active = false; s.otherApp = true; });
+    interrupted([](WindowState &s) { s.covered = true; });
+    interrupted([](WindowState &s) { s.screen = ScreenState::Inactive; });
+    interrupted([](WindowState &s) { s.driverAlert = true; });
+    interrupted([](WindowState &s) { s.parkAssist = true; });
+    for (Gear gear : {Gear::Unknown, Gear::Reverse, Gear::Neutral})
+        interrupted([gear](WindowState &s) { s.gear = gear; });
+
+    // Even a popup that disappears between two timer ticks invalidates it.
+    LayoutPolicy p;
+    p.update(opening, ALLPLAY_EXPAND, 0);
+    p.cameraShown(opening, 10);
+    p.cameraDismissed(50);
+    CHECK(!p.fullRequestPending());
+    CHECK(p.update(parked(), 0, 100) == Action::Idle);
+    p.update(opening, ALLPLAY_EXPAND, 200);
+    CHECK(p.fullRequestPending());
+    p.presentationFailed();
+    CHECK(!p.fullRequestPending());
+    CHECK(p.update(parked(), 0, 300) == Action::Idle);
 }
 
 void minimizeAndReopen() {
@@ -812,8 +1026,12 @@ void parkAssistAcrossShift() {
 } // namespace
 
 int main() {
+    expansionDiagnostics();
+    gearDiagnostics();
     gearStripTimeout();
     controls();
+    earlyFullRequest();
+    cancelEarlyFullRequest();
     minimizeAndReopen();
     displayInputs();
     wakeLayout(false);

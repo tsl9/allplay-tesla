@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rootd_front_patch.h"
+#include "rootd_devices.h"
 
 typedef enum { FRONT_WAIT, FRONT_REPAIR, FRONT_FALLBACK } FrontAction;
 
@@ -22,6 +23,17 @@ typedef struct {
     unsigned attempts;
     bool confirming;
 } FrontPowerGuard;
+
+// Survives the expected HCI renumbering during one TCU repair, never a daemon restart.
+typedef struct {
+    char adapter[18], id[DEVICE_ID_SIZE];
+    long long expires;
+} FrontPhoneRetry;
+
+void rootd_front_phone_arm(FrontPhoneRetry *retry, const AllplayAdapter *a,
+                           const PairedDevices *list, bool explicit_enable, long long now);
+bool rootd_front_phone_take(FrontPhoneRetry *retry, const AllplayAdapter *a, long long now,
+                            char id[DEVICE_ID_SIZE]);
 
 bool rootd_front_power_due(const FrontPowerGuard *guard, long long now);
 bool rootd_front_power_begin(FrontPowerGuard *guard, long long now, bool safe);

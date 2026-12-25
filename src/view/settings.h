@@ -20,7 +20,8 @@ typedef enum {
     SETTINGS_EXPAND, SETTINGS_SHRINK, SETTINGS_DISABLED,
     SETTINGS_KEEP, SETTINGS_CONFIRM, SETTINGS_VA_BLOCK_ON, SETTINGS_VA_BLOCK_OFF,
     SETTINGS_SIM_SHARE_ON, SETTINGS_SIM_SHARE_OFF,
-    SETTINGS_AUTO_RESTORE, SETTINGS_DELAY_DECREASE, SETTINGS_DELAY_INCREASE, SETTINGS_SCROLL,
+    SETTINGS_AUTO_RESTORE, SETTINGS_GEOFENCE, SETTINGS_DELAY_DECREASE, SETTINGS_DELAY_INCREASE,
+    SETTINGS_SCROLL,
     // Each row has its own press/release target.
     SETTINGS_CONNECT, SETTINGS_FORGET = SETTINGS_CONNECT + SETTINGS_ROWS,
     SETTINGS_DISCOVER = SETTINGS_FORGET + SETTINGS_ROWS, SETTINGS_CANCEL_SEARCH, SETTINGS_PAIR
@@ -39,7 +40,7 @@ typedef struct {
 
 typedef struct {
     bool open, native, show_stats, status_page;
-    bool auto_restore;
+    bool auto_restore, geofence;
     unsigned restore_seconds;
     int scroll_y;
     SettingsSwitch bluetooth, hotspot;

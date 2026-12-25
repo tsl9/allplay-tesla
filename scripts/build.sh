@@ -112,7 +112,7 @@ fi
 if [[ $plugin == ON && -n $headers ]]; then options+=("-DQT4_INCLUDE=$headers"); fi
 cmake -S "$root" -B "$out" -DCMAKE_BUILD_TYPE=Release \
     -DALLPLAY_BUILD_PLUGIN="$plugin" -DBUILD_TESTING="$testing" \
-    -U'ALLPLAY_*_OFFSET' -UALLPLAY_VIEW_SIZE -UALLPLAY_USE_SYSTEM_MEDIA -UALLPLAY_QT_VERSION \
+    -U'ALLPLAY_*_OFFSET' -UALLPLAY_VIEW_SIZE -UALLPLAY_USE_SYSTEM_MEDIA -UALLPLAY_QT_VERSION -UALLPLAY_QTCAR_PROFILE \
     -U'ALLPLAY_QTCAR_*_BUILD_ID' "${options[@]}"
 cmake --build "$out" --parallel "$jobs"
 if [[ $testing == ON ]]; then

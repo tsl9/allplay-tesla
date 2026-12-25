@@ -20,20 +20,27 @@
 #define AP_MARKER "/run/allplay-rootd.board-ap"
 #define AP_LOG "allplay-rootd: onboard AP: "
 
+// Only local, fixed labels. Never print command output or network details.
+static bool step(bool ok, const char *name) {
+    if (!ok) fprintf(stderr, AP_LOG "failed stage=%s\n", name);
+    return ok;
+}
+
 static struct {
     Hotspot link;
     HotspotInfo credentials;
+    bool managed; // Created as a station, then switched to AP by the supplicant.
     bool configured;
 } ap;
 
-typedef struct {
-    char phy[24], station[IFNAMSIZ];
-    unsigned frequency;
-} Radio;
+static bool channel_matches(unsigned channel, unsigned mhz) {
+    return (channel >= 1 && channel <= 13 && mhz == 2407 + 5 * channel) ||
+           (channel >= 36 && channel <= 165 && mhz == 5000 + 5 * channel);
+}
 
 // Consider just managed interfaces. A P2P device on the same wiphy is
 // normal. Refuse a second AP, multiple active stations or ambiguous radios.
-static bool select_radio(char *listing, Radio *out) {
+static bool select_radio(char *listing, RootdApPlan *out) {
     char phy[24] = {0}, name[IFNAMSIZ] = {0};
     unsigned number, frequency;
     bool station = false;
@@ -56,9 +63,11 @@ static bool select_radio(char *listing, Radio *out) {
             strcpy(out->phy, phy);
             strcpy(out->station, name);
         } else if (station && !strncmp(line, "channel ", 8)) {
-            if (sscanf(line, "channel %*u (%u MHz)", &frequency) != 1 ||
-                (out->frequency && out->frequency != frequency)) return false;
-            out->frequency = frequency;
+            unsigned channel;
+            if (out->station_frequency ||
+                sscanf(line, "channel %u (%u MHz)", &channel, &frequency) != 2 ||
+                !channel_matches(channel, frequency)) return false;
+            out->station_frequency = frequency;
         }
     }
     return out->phy[0] != 0;
@@ -90,9 +99,61 @@ static void modes(const char *line, bool *managed, bool *master) {
     }
 }
 
-// Keep the station's channel whenever AP operation is allowed there.
-// Only use alternative channels advertised as available by the live phy.
-static unsigned select_frequency(char *caps, unsigned station) {
+// Some Broadcom drivers omit the station channel even when associated.
+// Only a positive disconnect report permits an independent AP frequency.
+static bool parse_link(char *text, const char *station, unsigned *out) {
+    if (!strcmp(text, "Not connected.\n") || !strcmp(text, "Not connected.")) {
+        *out = 0;
+        return true;
+    }
+    char *save, *line = strtok_r(text, "\n", &save);
+    char suffix[IF_NAMESIZE + sizeof " (on )"];
+    snprintf(suffix, sizeof suffix, " (on %s)", station);
+    static const char connected[] = "Connected to ";
+    if (!line || strncmp(line, connected, sizeof connected - 1)) return false;
+    const char *peer = line + sizeof connected - 1;
+    if (strspn(peer, "0123456789abcdefABCDEF:") != 17 || strcmp(peer + 17, suffix)) return false;
+    unsigned mhz = 0;
+    while ((line = strtok_r(NULL, "\n", &save))) {
+        line += strspn(line, " \t");
+        if (!strncmp(line, connected, sizeof connected - 1) || !strncmp(line, "Not connected.", 14))
+            return false;
+        if (strncmp(line, "freq:", 5)) continue;
+        const char *value = line + 5;
+        value += strspn(value, " \t");
+        if (mhz || strspn(value, "0123456789") != 4) return false;
+        // iw can render whole MHz with a zero fractional part, e.g. 2437.0.
+        const char *tail = value + 4;
+        if (*tail == '.') {
+            ++tail;
+            if (*tail != '0') return false;
+            tail += strspn(tail, "0");
+        }
+        if (tail[strspn(tail, " \t")]) return false;
+        mhz = (unsigned)strtoul(value, NULL, 10);
+        if (mhz < 2412 || mhz > 5825) return false;
+    }
+    if (!mhz) return false;
+    *out = mhz;
+    return true;
+}
+
+static bool link_frequency(const char *station, unsigned *out) {
+    char state[8192];
+    bool ok = !wifi_exec((const char *[]){"dev", station, "link", NULL}, state, sizeof state) &&
+              parse_link(state, station, out);
+    explicit_bzero(state, sizeof state);
+    return ok;
+}
+
+static bool station_unchanged(const RootdApPlan *radio) {
+    unsigned mhz;
+    return link_frequency(radio->station, &mhz) && mhz == radio->station_frequency;
+}
+
+// Keep an eligible station channel. Otherwise prefer the available 5 GHz
+// channels, including radios that only have the upper band (149 through 165).
+static unsigned select_frequency(char *caps, unsigned station, bool only_24ghz) {
     bool managed = false, master = false;
     unsigned channels = 0;
     unsigned best = 0, rank = 0;
@@ -109,26 +170,40 @@ static unsigned select_frequency(char *caps, unsigned station) {
         unsigned f, channel;
         if (sscanf(line, "* %u MHz [%u]", &f, &channel) != 2 || strstr(line, "disabled") ||
             strstr(line, "no IR") || strstr(line, "radar") || strstr(line, "passive scan")) continue;
-        if (!((f >= 2412 && f <= 2472) || (f >= 5180 && f <= 5825))) continue;
-        unsigned priority = f == station ? 5 : f == 5745 ? 4 : f == 5180 ? 3 :
+        if (!channel_matches(channel, f) || (station && f != station) || (only_24ghz && f > 2472)) continue;
+        unsigned priority = f == 5745 ? 5 : f == 5180 ? 4 : f >= 5180 ? 3 :
                             (f == 2412 || f == 2437 || f == 2462) ? 2 : 1;
+        if (only_24ghz && f == 2437) priority = 3;
         if (priority > rank) {
             rank = priority;
             best = f;
         }
     }
-    if (!channels || (station && station != best && channels < 2)) return 0;
-    return best;
+    return channels ? best : 0;
 }
 
-static bool choose_radio(Radio *r) {
+static bool plan_radio(RootdApPlan *out, bool only_24ghz) {
+    if (!out) return false;
+    *out = (RootdApPlan){0};
+    if (rootd_wifi_tcu() != 0 || rootd_ap_owned() || if_nametoindex(ROOTD_AP_NAME) ||
+        (errno != ENXIO && errno != ENODEV)) return false;
+    RootdApPlan radio = {0};
     char *buf = malloc(131072);
     if (!buf) return false;
-    bool ok = !wifi_exec((const char *[]){"dev", NULL}, buf, 131072) && select_radio(buf, r) &&
-              !wifi_exec((const char *[]){"phy", r->phy, "info", NULL}, buf, 131072);
-    if (ok) r->frequency = select_frequency(buf, r->frequency);
+    bool ok = !wifi_exec((const char *[]){"dev", NULL}, buf, 131072) && select_radio(buf, &radio) &&
+              (radio.station_frequency || step(link_frequency(radio.station, &radio.station_frequency),
+                                               "station-link")) &&
+              !wifi_exec((const char *[]){"phy", radio.phy, "info", NULL}, buf, 131072);
+    if (ok && !(only_24ghz && radio.station_frequency))
+        radio.frequency = select_frequency(buf, radio.station_frequency, only_24ghz);
     free(buf);
-    return ok && r->frequency;
+    if (!radio.frequency) return false;
+    *out = radio;
+    return true;
+}
+
+bool rootd_ap_plan(RootdApPlan *out) {
+    return plan_radio(out, false);
 }
 
 // Check both covering routes and subnets contained in each candidate.
@@ -155,6 +230,20 @@ static bool choose_ip(char ip[16]) {
 }
 
 #ifndef ROOTD_AP_TEST
+static bool bcm4359(void) {
+    struct stat st;
+    if (stat("/sys/module/bcmdhd", &st) || !S_ISDIR(st.st_mode)) return false;
+    FILE *f = fopen("/var/lib/wifi-bt-module-name", "re");
+    if (!f) return false;
+    static const char model[] = "BCM4359";
+    char data[sizeof model + 1];
+    size_t n = fread(data, 1, sizeof data, f);
+    bool ok = !ferror(f) && (n == sizeof model - 1 || (n == sizeof model && data[n - 1] == '\n')) &&
+              !memcmp(data, model, sizeof model - 1);
+    fclose(f);
+    return ok;
+}
+
 static bool radio_matches(const char *phy, const char *station) {
     const char *names[] = {station, ROOTD_AP_NAME};
     char mac[2][20];
@@ -218,6 +307,7 @@ static bool local_ipv4_only(void) {
     return ok;
 }
 #else
+extern bool bcm4359(void);
 extern bool radio_matches(const char *phy, const char *station);
 extern bool marked(unsigned index);
 extern int read_marker(unsigned *index);
@@ -226,10 +316,27 @@ extern bool clear_marker(void);
 extern bool local_ipv4_only(void);
 #endif
 
-static bool remove_link(unsigned index) {
-    if (!if_nametoindex(ROOTD_AP_NAME)) return errno == ENXIO || errno == ENODEV;
-    if (!marked(index)) return false;
-    return !wifi_exec((const char *[]){"dev", ROOTD_AP_NAME, "del", NULL}, NULL, 0);
+// Only a failed alias assignment on a just-created link can lack the alias.
+// In that case also verify the original radio and a MAC distinct from the STA.
+static bool same_link(unsigned index, const RootdApPlan *fresh) {
+    if (!fresh) return marked(index);
+    return index && radio_matches(fresh->phy, fresh->station) && if_nametoindex(ROOTD_AP_NAME) == index;
+}
+
+static bool remove_link(unsigned index, bool managed, const RootdApPlan *fresh) {
+    if (!if_nametoindex(ROOTD_AP_NAME)) return step(errno == ENXIO || errno == ENODEV, "remove-lookup");
+    if (!step(same_link(index, fresh), "remove-ownership")) return false;
+    // bcmdhd rejects deletion of the virtual link in managed mode after
+    // RemoveNetwork. Change only our downed link, rechecking after each call.
+    if (managed &&
+        (!step(!route_exec((const char *[]){"link","set","dev",ROOTD_AP_NAME,"down",NULL}, NULL, 0),
+               "remove-down") ||
+         !step(same_link(index, fresh), "remove-down-ownership") ||
+         !step(!wifi_exec((const char *[]){"dev", ROOTD_AP_NAME, "set", "type", "__ap", NULL}, NULL, 0),
+               "remove-type") ||
+         !step(same_link(index, fresh), "remove-type-ownership"))) return false;
+    if (!wifi_exec((const char *[]){"dev", ROOTD_AP_NAME, "del", NULL}, NULL, 0)) return true;
+    return step(!if_nametoindex(ROOTD_AP_NAME) && (errno == ENXIO || errno == ENODEV), "remove-link");
 }
 
 bool rootd_ap_recover(void) {
@@ -237,7 +344,7 @@ bool rootd_ap_recover(void) {
     unsigned index;
     int found = read_marker(&index);
     if (found != 1) return found == 0;
-    if (!remove_link(index) || !rootd_ap_filter_recover()) return false;
+    if (!remove_link(index, bcm4359(), NULL) || !rootd_ap_filter_recover()) return false;
     return clear_marker();
 }
 
@@ -249,8 +356,44 @@ bool rootd_ap_matches(const Hotspot *link) {
     return ap.configured && hotspot_equal(link, &ap.link);
 }
 
-bool rootd_ap_channel(const Hotspot *link, uint8_t *out) {
-    if (!out || !rootd_ap_matches(link) || !marked(link->index)) return false;
+static bool valid_primary_channel(unsigned channel) {
+    return (channel >= 1 && channel <= 13) ||
+           (channel >= 36 && channel <= 64 && channel % 4 == 0) ||
+           (channel >= 100 && channel <= 144 && channel % 4 == 0) ||
+           (channel >= 149 && channel <= 165 && channel % 4 == 1);
+}
+
+// On BCM4359 iw can omit the channel even when the AP is up. Query the
+// running AP itself, never the station or the originally requested frequency.
+static bool bcm_primary_channel(unsigned *out) {
+    char text[256], *save;
+    if (wifi_bcm_channel(text, sizeof text)) return false;
+    unsigned current = 0, target = 0;
+    for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (!strcmp(line, "No scan in progress.")) continue;
+        const char *v;
+        unsigned *field;
+        if (!strncmp(line, "current mac channel", 19)) {
+            v = line + 19;
+            field = &current;
+        } else if (!strncmp(line, "target channel", 14)) {
+            v = line + 14;
+            field = &target;
+        } else return false;
+        if (*field || (*v != ' ' && *v != '\t')) return false;
+        v += strspn(v, " \t");
+        size_t digits = strspn(v, "0123456789");
+        if (!digits || digits > 3 || v[digits] || v[0] == '0') return false;
+        *field = (unsigned)strtoul(v, NULL, 10);
+    }
+    if (current != target || !valid_primary_channel(current)) return false;
+    *out = current;
+    return true;
+}
+
+// Zero is reserved for a verified AP with no channel line at all.
+static bool iw_ap_channel(unsigned expected_index, unsigned *out) {
+    if (!marked(expected_index)) return false;
     char info[4096];
     if (wifi_exec((const char *[]){"dev", ROOTD_AP_NAME, "info", NULL}, info, sizeof info))
         return false;
@@ -267,15 +410,31 @@ bool rootd_ap_channel(const Hotspot *link, uint8_t *out) {
         } else if (!strncmp(line, "type ", 5)) {
             if (strcmp(line, "type AP")) return false;
             master = true;
-        } else if (!strncmp(line, "channel ", 8)) {
-            if (channel || sscanf(line, "channel %u (%u MHz)", &channel, &mhz) != 2) return false;
+        } else if (!strncmp(line, "channel", 7)) {
+            int end = 0;
+            if (channel || (line[7] != ' ' && line[7] != '\t') ||
+                sscanf(line, "channel %3u (%4u MHz)%n", &channel, &mhz, &end) != 2 || !end ||
+                (line[end] && line[end] != ',') || !valid_primary_channel(channel) ||
+                !channel_matches(channel, mhz)) return false;
         }
     }
     // On a wide channel center1 is not the primary channel. Never advertise
     // the index from a replaced device or an inconsistent channel/frequency.
-    if (!named || !master || index != link->index || !marked(index)) return false;
-    if (!((channel >= 1 && channel <= 13 && mhz == 2407 + 5 * channel) ||
-          (channel >= 36 && channel <= 165 && mhz == 5000 + 5 * channel))) return false;
+    if (!named || !master || index != expected_index || !marked(index)) return false;
+    *out = channel;
+    return true;
+}
+
+bool rootd_ap_channel(const Hotspot *link, uint8_t *out) {
+    unsigned channel;
+    if (!out || !rootd_ap_matches(link) || !iw_ap_channel(link->index, &channel)) return false;
+    if (!channel) {
+        // Supplicant can return the link to managed mode while wl is running
+        // without changing its alias or ifindex. Reconfirm the AP before handoff.
+        unsigned confirmed;
+        if (!ap.managed || !bcm_primary_channel(&channel) ||
+            !iw_ap_channel(link->index, &confirmed) || (confirmed && confirmed != channel)) return false;
+    }
     *out = (uint8_t)channel;
     return true;
 }
@@ -298,49 +457,61 @@ bool rootd_ap_stop(DBusConnection *bus) {
     rootd_ap_dhcp_stop();
     if (marked(ap.link.index) && bus && !rootd_ap_supplicant_stop(bus))
         fputs(AP_LOG "could not confirm supplicant profile removal\n", stderr);
-    if (!remove_link(ap.link.index)) return false;
+    if (!remove_link(ap.link.index, ap.managed, NULL)) return false;
     rootd_ap_supplicant_forget();
-    if (!rootd_ap_filter_stop() || !clear_marker()) return false;
+    if (!step(rootd_ap_filter_stop(), "remove-filter") || !step(clear_marker(), "remove-marker")) return false;
     memset(&ap, 0, sizeof ap);
     return true;
 }
 
-bool rootd_ap_start(DBusConnection *bus, const HotspotInfo *info) {
+static bool start(DBusConnection *bus, const HotspotInfo *info, bool only_24ghz) {
     if (!bus || !info || !info->ssid[0] || strnlen(info->ssid, sizeof info->ssid) > 32 ||
         strnlen(info->password, sizeof info->password) < 8 ||
         strnlen(info->password, sizeof info->password) > 63 ||
-        rootd_wifi_tcu() != 0 || rootd_ap_owned() || !rootd_ap_recover()) return false;
-    Radio radio = {0};
+        rootd_wifi_tcu() != 0 || rootd_ap_owned() || !rootd_ap_recover()) return step(false, "preflight");
+    RootdApPlan radio;
     Hotspot link = {.prefix = 29, .ifname = ROOTD_AP_NAME};
-    if (if_nametoindex(ROOTD_AP_NAME) || !choose_radio(&radio) || !choose_ip(link.ip)) {
-        fputs(AP_LOG "no suitable concurrent radio, interface or subnet\n", stderr);
-        return false;
-    }
-    if (wifi_exec((const char *[]){"phy", radio.phy, "interface", "add", ROOTD_AP_NAME, "type", "__ap", NULL},
-                  NULL, 0)) return false;
+    if (!step(plan_radio(&radio, only_24ghz), "radio-plan") || !step(choose_ip(link.ip), "subnet") ||
+        !step(station_unchanged(&radio), "station-unchanged")) return false;
+    // On BCM4359 a link created directly as __ap can fail to start beaconing.
+    // Let the supplicant perform the transition on the dedicated link instead.
+    bool managed = bcm4359();
+    if (wifi_exec((const char *[]){"phy", radio.phy, "interface", "add", ROOTD_AP_NAME, "type",
+                                   managed ? "managed" : "__ap", NULL}, NULL, 0)) return step(false, "add-link");
     link.index = if_nametoindex(ROOTD_AP_NAME);
-    if (!link.index) return false;
-    if (route_exec((const char *[]){"link","set","dev",ROOTD_AP_NAME,"alias",AP_ALIAS,NULL}, NULL, 0) ||
-        !marked(link.index) || !write_marker(link.index)) {
-        if (if_nametoindex(ROOTD_AP_NAME) == link.index)
-            wifi_exec((const char *[]){"dev", ROOTD_AP_NAME, "del", NULL}, NULL, 0);
+    if (!step(link.index != 0, "link-index")) return false;
+    bool aliased = !route_exec((const char *[]){"link","set","dev",ROOTD_AP_NAME,"alias",AP_ALIAS,NULL}, NULL, 0);
+    if (!step(aliased, "link-alias") || !step(marked(link.index), "link-ownership") ||
+        !step(write_marker(link.index), "marker")) {
+        if (!remove_link(link.index, managed, aliased ? NULL : &radio))
+            fputs(AP_LOG "cleanup incomplete before marker publication\n", stderr);
         return false;
     }
     ap.link = link;
+    ap.managed = managed;
     char cidr[20];
     snprintf(cidr, sizeof cidr, "%s/29", link.ip);
-    if (!radio_matches(radio.phy, radio.station) ||
-        !local_ipv4_only() || !rootd_ap_filter_start() ||
-        route_exec((const char *[]){"link","set","dev",ROOTD_AP_NAME,"up",NULL}, NULL, 0) ||
-        route_exec((const char *[]){"addr","add",cidr,"dev",ROOTD_AP_NAME,NULL}, NULL, 0) ||
-        !marked(link.index) ||
-        !rootd_ap_supplicant_start(bus, info->ssid, info->password, radio.frequency) ||
-        !rootd_ap_dhcp_start(ROOTD_AP_NAME, link.index, link.ip)) {
+    if (!step(radio_matches(radio.phy, radio.station), "radio-match") ||
+        !step(local_ipv4_only(), "ipv4-only") || !step(rootd_ap_filter_start(), "filter") ||
+        !step(!route_exec((const char *[]){"link","set","dev",ROOTD_AP_NAME,"up",NULL}, NULL, 0), "link-up") ||
+        !step(!route_exec((const char *[]){"addr","add",cidr,"dev",ROOTD_AP_NAME,NULL}, NULL, 0), "address") ||
+        !step(marked(link.index), "recheck-ownership") ||
+        !step(station_unchanged(&radio), "recheck-station-unchanged") ||
+        !step(rootd_ap_supplicant_start(bus, info->ssid, info->password, radio.frequency), "supplicant") ||
+        !step(rootd_ap_dhcp_start(ROOTD_AP_NAME, link.index, link.ip), "dhcp")) {
         if (!rootd_ap_stop(bus)) fputs(AP_LOG "cleanup incomplete\n", stderr);
         return false;
     }
     ap.credentials = *info;
     ap.configured = true;
-    fprintf(stderr, AP_LOG "%s on %s at %u MHz, %s/29\n", ROOTD_AP_NAME, radio.phy, radio.frequency, link.ip);
+    fputs(AP_LOG "configured\n", stderr);
     return true;
+}
+
+bool rootd_ap_start(DBusConnection *bus, const HotspotInfo *info) {
+    return start(bus, info, false);
+}
+
+bool rootd_ap_start_24ghz(DBusConnection *bus, const HotspotInfo *info) {
+    return start(bus, info, true);
 }
