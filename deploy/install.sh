@@ -142,28 +142,29 @@ ipt WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22
 say "清理暂存..."
 rm -rf "$S" 2>/dev/null || true
 
-say "拉起前排 BlueZ（btattach /dev/ttyBT -> hci + bluetoothd 上电）..."
-if ! ls /sys/class/bluetooth/hci* >/dev/null 2>&1; then
-  nohup /usr/bin/btattach -B /dev/ttyBT -P h4 </dev/null >/dev/null 2>&1 &
-  for i in $(seq 1 20); do ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && break; sleep 0.5; done
-fi
+say "拉起前排 BlueZ（用车机自带 btattach/bluetoothd 服务，含 QCA 固件初始化）..."
+# 清掉我们早期可能遗留的手动 btattach（-P h4 对 QCA 是错的），让车机服务接管 /dev/ttyBT
+pkill -f 'btattach -B /dev/ttyBT -P h4' 2>/dev/null || true
+pkill -f '/usr/libexec/bluetooth/bluetoothd -n -E' 2>/dev/null || true
+sleep 1
+# 车机自带服务对 bluez-qca 用 qca2 协议+3M 波特+加载 gnnv20.bin 固件
+sv up btattach 2>/dev/null || sv start btattach 2>/dev/null || true
+sv up bluetoothd 2>/dev/null || sv start bluetoothd 2>/dev/null || true
+for i in $(seq 1 40); do
+  ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && \
+  gdbus call --system --dest org.bluez --object-path /org/bluez/hci0 \
+    --method org.freedesktop.DBus.Properties.Get org.bluez.Adapter1 Powered >/dev/null 2>&1 && break
+  sleep 1
+done
 HCI=$(ls /sys/class/bluetooth/ 2>/dev/null | grep -m1 '^hci')
 if [ -n "$HCI" ]; then
   mkdir -p /var/run/btd 2>/dev/null || true
   echo "$HCI" > /var/run/btd/bt-front 2>/dev/null || true
   say "内核蓝牙适配器: $HCI"
-  BTD=/usr/libexec/bluetooth/bluetoothd; [ -x "$BTD" ] || BTD=/usr/sbin/bluetoothd
-  mkdir -p /var/lib/bluetooth 2>/dev/null || true
-  for i in $(seq 1 25); do
-    gdbus call --system --dest org.bluez --object-path "/org/bluez/$HCI" \
-      --method org.freedesktop.DBus.Properties.Get org.bluez.Adapter1 Powered >/dev/null 2>&1 && break
-    [ "$i" = 1 ] && [ -x "$BTD" ] && nohup "$BTD" -n -E </dev/null >/dev/null 2>&1 &
-    sleep 0.5
-  done
   gdbus call --system --dest org.bluez --object-path "/org/bluez/$HCI" \
     --method org.freedesktop.DBus.Properties.Set org.bluez.Adapter1 Powered "<true>" >/dev/null 2>&1 || true
 else
-  say "警告：btattach 未能挂出 hci，接收端可能起不来"
+  say "警告：btattach/bluetoothd 未拉起 hci，接收端可能起不来（看 /var/log/btattach、/var/log/bluetoothd）"
 fi
 
 say "U 盘 -> 车机 配置恢复（重装/换车时从 U 盘恢复配对与设置）..."
