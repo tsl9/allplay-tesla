@@ -289,29 +289,26 @@ impl MfiStore {
     }
 
     pub fn reload_from_disk(&self) -> Result<MfiStatus, String> {
-        // Prefer the vehicle's built-in MFi coprocessor over imported offline files.
-        match try_hardware_mfi() {
-            Ok(loaded) => {
-                *self.loaded.write() = Some(Arc::new(loaded));
-                *self.last_error.write() = None;
-                return Ok(self.status());
-            }
-            Err(e) => {
-                *self.last_error.write() = Some(format!("车载 MFi 芯片不可用，改用离线证书: {e}"));
-            }
-        }
+        // 1. Prefer imported offline identity files when they exist.
         let key_path = self.dir.join(KEY_FILE);
         let cert_path = self.dir.join(CERT_FILE);
-        if !key_path.exists() || !cert_path.exists() {
-            *self.loaded.write() = None;
-            *self.last_error.write() = Some(format!(
-                "尚未导入 {KEY_FILE} 与 {CERT_FILE}（可点击「扫描 U 盘」或「手机扫码上传」）"
-            ));
-            return Err("missing mfi files".to_owned());
+        if key_path.exists() && cert_path.exists() {
+            let key_bytes = fs::read(&key_path).map_err(|e| format!("读取私钥失败: {e}"))?;
+            let cert_bytes = fs::read(&cert_path).map_err(|e| format!("读取证书失败: {e}"))?;
+            match load_mfi_bytes(&key_bytes, &cert_bytes) {
+                Ok(loaded) => {
+                    *self.loaded.write() = Some(Arc::new(loaded));
+                    *self.last_error.write() = None;
+                    return Ok(self.status());
+                }
+                Err(e) => {
+                    // Files present but invalid: try the car's built-in chip next.
+                    *self.last_error.write() = Some(format!("离线证书无效，尝试车载芯片: {e}"));
+                }
+            }
         }
-        let key_bytes = fs::read(&key_path).map_err(|e| format!("读取私钥失败: {e}"))?;
-        let cert_bytes = fs::read(&cert_path).map_err(|e| format!("读取证书失败: {e}"))?;
-        match load_mfi_bytes(&key_bytes, &cert_bytes) {
+        // 2. Fall back to the vehicle's built-in MFi coprocessor (/dev/i2c-2 @ 0x10).
+        match try_hardware_mfi() {
             Ok(loaded) => {
                 *self.loaded.write() = Some(Arc::new(loaded));
                 *self.last_error.write() = None;
@@ -319,8 +316,10 @@ impl MfiStore {
             }
             Err(e) => {
                 *self.loaded.write() = None;
-                *self.last_error.write() = Some(e.clone());
-                Err(e)
+                *self.last_error.write() = Some(format!(
+                    "无可用 MFi：离线证书未导入/无效，且车载芯片不可用（{e}）。可导入 {KEY_FILE}+{CERT_FILE}，或检查 /dev/i2c-2。"
+                ));
+                Err("mfi unavailable".to_owned())
             }
         }
     }

@@ -5,7 +5,8 @@ B=/var/car-menu/carplay-v5
 say(){ echo "[cars-rollback] $*"; }
 test "$(id -u)" = 0 || { echo "需要 root"; exit 1; }
 
-say "停接收端..."
+say "停 U 盘备份守护与接收端..."
+pkill -f "usb-sync.sh watch" 2>/dev/null || true
 [ -f "$B/stop.sh" ] && bash "$B/stop.sh" 2>/dev/null || true
 
 say "卸载 bind 挂载..."

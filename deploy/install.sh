@@ -57,7 +57,8 @@ cp -p "$S/carplay-d" "$B/carplay-d"; chmod 755 "$B/carplay-d"
 cp -f "$B/carplay-d" "$E/carplay-d"; chmod 755 "$E" "$E/carplay-d"
 cp -p "$S/start.sh" "$B/start.sh"; cp -p "$S/check.sh" "$B/check.sh"; cp -p "$S/stop.sh" "$B/stop.sh"
 cp -p "$S/bt-type" "$B/bt-type"
-chmod 755 "$B/start.sh" "$B/check.sh" "$B/stop.sh" "$B/bt-type"
+cp -p "$S/usb-sync.sh" "$B/usb-sync.sh" 2>/dev/null || true
+chmod 755 "$B/start.sh" "$B/check.sh" "$B/stop.sh" "$B/bt-type" "$B/usb-sync.sh" 2>/dev/null || true
 cp -p "$S/web/http/index.html" "$B/web/http/index.html"
 cp -p "$S/web/webapp.json" "$B/web/webapp.json"
 cp -p "$S/web/config" "$B/web/config"
@@ -111,8 +112,16 @@ ipt WLAN1_INPUT 1 -i wlan1 -m iprange --src-range 192.168.22.35-192.168.22.97 -d
 ipt WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -d 255.255.255.255/32 -p udp --sport 67 --dport 68 -m owner --uid-owner 0 -j ACCEPT
 ipt WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22.35-192.168.22.97 -p udp --sport 67 --dport 68 -m owner --uid-owner 0 -j ACCEPT
 
+say "U 盘 -> 车机 配置恢复（重装/换车时从 U 盘恢复配对与设置）..."
+CARPLAY_DATA_DIR="$D" sh "$B/usb-sync.sh" restore || true
+
 say "启动接收端..."
 bash "$B/start.sh" || { echo "[cars] start.sh 失败，见 /var/log/carplay/current"; }
+
+say "启动 U 盘备份守护（配置变化自动备份到 U 盘；无 U 盘时静默跳过）..."
+pkill -f "$B/usb-sync.sh watch" 2>/dev/null || true
+CARPLAY_DATA_DIR="$D" setsid sh "$B/usb-sync.sh" watch >/dev/null 2>&1 </dev/null &
+CARPLAY_DATA_DIR="$D" sh "$B/usb-sync.sh" readme 2>/dev/null || true
 
 say "重启 QtCar 以加载 WebApp 入口..."
 sv restart qtcar 2>/dev/null || true
@@ -127,5 +136,7 @@ cat <<'EOF'
        nsenter --net=/var/run/netns/chromium curl -s --noproxy '*' http://127.0.0.1:49530/api/status | head -c 800
        bash /var/car-menu/carplay-v5/check.sh front
        tail -n 30 /var/log/carplay/current
+  U 盘备份：插 U 盘后，配置/配对变化会自动备份到 /mnt/usb/.app/carplay/；
+           重装或换车后再跑本 install.sh 即从 U 盘恢复（断网也可）。
   回退到 allplay：curl -fsSL https://is0x64q1jo-8080.cnb.run/cars/rollback.sh | sh
 EOF
