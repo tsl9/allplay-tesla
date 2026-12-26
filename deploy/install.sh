@@ -4,9 +4,9 @@
 # 布局沿用 ZZctines/carplay-qca-tesla 的 /var/car-menu/carplay-v5 方案（不写只读根分区）。
 set -e
 BASE="https://ultyowiso0-8080.cnb.run/cars"
-S=/tmp/cars-stage          # 下载/解压放 tmpfs，不占紧张的 /var
-B=/var/car-menu/carplay-v5
-D=/var/car-menu/carplay-d/data
+S=/tmp/cars-stage          # 下载/解压暂存（tmpfs）
+B=/tmp/cars/carplay-v5     # 运行包整体放 tmpfs：二进制/WebApp 合并副本都在这，不占 /var
+D=/var/car-menu/carplay-d/data   # 仅配置/配对身份持久留 /var（~12K）
 E=$B/exec
 W=/usr/tesla/UI/assets/web-apps
 M=$B/web-apps-merged
@@ -74,9 +74,14 @@ sv stop qtcar-bluetooth 2>/dev/null || true
 sv stop btd 2>/dev/null || true
 sv stop btd-rear 2>/dev/null || true
 
-say "建立 /var 布局..."
+say "清理旧布局（释放 /var；运行包改放 tmpfs）..."
+rm -rf /var/car-menu/carplay-v5 /var/car-menu/stage-cars /tmp/cars 2>/dev/null || true
+
+say "建立运行布局（tmpfs）与持久数据目录（/var）..."
+test -d /var/car-menu || mkdir -m 755 /var/car-menu
+mkdir -m 755 -p /tmp/cars
 mkdir -p "$B/exec" "$B/run/v3" "$B/web/http" "$D/offline-mfi" /var/log/carplay "$B/firewall.d"
-chmod 755 /var/car-menu "$B"
+chmod 755 /tmp/cars "$B"
 chmod 700 "$B/run" "$B/run/v3"
 id log >/dev/null 2>&1 && { chown log:log /var/log/carplay; chmod 700 /var/log/carplay; }
 id bt  >/dev/null 2>&1 && { chown -R bt:bt "$D"; chmod 700 "$D" "$D/offline-mfi"; }
@@ -93,14 +98,8 @@ cp -p "$S/web/config" "$B/web/config"
 cp -p "$S/web/websocket.json" "$B/web/websocket.json"
 cp -p "$S/web/icon.png" "$B/web/icon.png"
 cp -p "$S/firewall.d/carplay.iptables" "$B/firewall.d/carplay.iptables" 2>/dev/null || true
-"$B/carplay-d" --version 2>/dev/null || true
-
-say "exec 挂载点（/var noexec，需 remount,bind,exec）..."
-if ! findmnt -T "$E" -o OPTIONS 2>/dev/null | grep -q exec; then
-  umount -l "$E" 2>/dev/null || true
-  mount --bind "$E" "$E"
-  mount -o remount,bind,exec,nosuid,nodev "$E"
-fi
+"$E/carplay-d" --version 2>/dev/null || true
+# 运行包在 tmpfs，本就可执行，无需 exec 重挂载。
 
 say "合并 WebApp 目录并注入..."
 if [ ! -d "$M" ] || [ ! -f "$M/carplay.native/webapp.json" ]; then
@@ -165,8 +164,9 @@ cat <<'EOF'
   2. 若蓝牙未自动起：在 CarPlay 界面点「启用无线蓝牙引导」（它会 btattach /dev/ttyBT 并启隔离 BlueZ）。
   3. 看状态：
        nsenter --net=/var/run/netns/chromium curl -s --noproxy '*' http://127.0.0.1:49530/api/status | head -c 800
-       bash /var/car-menu/carplay-v5/check.sh front
+       bash /tmp/cars/carplay-v5/check.sh front
        tail -n 30 /var/log/carplay/current
+  运行包在 /tmp（tmpfs，不占 /var）；重启车机后重跑本命令即可（配置在 /var 持久保留）。
   U 盘备份：插 U 盘后，配置/配对变化会自动备份到 /mnt/usb/.app/carplay/；
            重装或换车后再跑本 install.sh 即从 U 盘恢复（断网也可）。
   回退到 allplay：curl -fsSL https://ultyowiso0-8080.cnb.run/cars/rollback.sh | sh

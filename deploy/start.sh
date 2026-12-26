@@ -6,7 +6,8 @@ umask 077
 export PATH=/usr/local/bin:/usr/local/sbin:/bin:/usr/sbin:/usr/bin
 unset LD_PRELOAD LD_LIBRARY_PATH DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS
 BASE=/var/car-menu/carplay-d
-PKG=/var/car-menu/carplay-v5
+# /var 空间紧张（且常满），运行包放 tmpfs（可执行、充裕）；仅 BASE/data 持久留 /var。
+PKG=/tmp/cars/carplay-v5
 BIN=/usr/libexec/carplay/carplay-d
 CHECK=/usr/libexec/carplay/check.sh
 # Accept the existing /var package layout when launched from that directory.

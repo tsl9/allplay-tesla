@@ -1,7 +1,7 @@
 #!/bin/sh
 # 卸载 cars，恢复原车蓝牙。之后可重新部署 allplay。
 set -e
-B=/var/car-menu/carplay-v5
+B=/tmp/cars/carplay-v5
 say(){ echo "[cars-rollback] $*"; }
 test "$(id -u)" = 0 || { echo "需要 root"; exit 1; }
 
@@ -15,8 +15,8 @@ umount -l /usr/tesla/UI/assets/web-apps 2>/dev/null || true
 umount -l /etc/sandbox.d/vars 2>/dev/null || true
 umount -l /usr/bin/bt-type 2>/dev/null || true
 
-say "删 /var 布局..."
-rm -rf /var/car-menu/carplay-v5 /var/car-menu/carplay-d /var/log/carplay /var/car-menu/stage-cars
+say "删运行包(tmpfs)与 /var 布局..."
+rm -rf /tmp/cars /var/car-menu/carplay-v5 /var/car-menu/carplay-d /var/log/carplay /var/car-menu/stage-cars
 
 say "删防火墙规则（顶部插入的，逐条删）..."
 for c in \
