@@ -142,6 +142,30 @@ ipt WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22
 say "清理暂存..."
 rm -rf "$S" 2>/dev/null || true
 
+say "拉起前排 BlueZ（btattach /dev/ttyBT -> hci + bluetoothd 上电）..."
+if ! ls /sys/class/bluetooth/hci* >/dev/null 2>&1; then
+  nohup /usr/bin/btattach -B /dev/ttyBT -P h4 </dev/null >/dev/null 2>&1 &
+  for i in $(seq 1 20); do ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && break; sleep 0.5; done
+fi
+HCI=$(ls /sys/class/bluetooth/ 2>/dev/null | grep -m1 '^hci')
+if [ -n "$HCI" ]; then
+  mkdir -p /var/run/btd 2>/dev/null || true
+  echo "$HCI" > /var/run/btd/bt-front 2>/dev/null || true
+  say "内核蓝牙适配器: $HCI"
+  BTD=/usr/libexec/bluetooth/bluetoothd; [ -x "$BTD" ] || BTD=/usr/sbin/bluetoothd
+  mkdir -p /var/lib/bluetooth 2>/dev/null || true
+  for i in $(seq 1 25); do
+    gdbus call --system --dest org.bluez --object-path "/org/bluez/$HCI" \
+      --method org.freedesktop.DBus.Properties.Get org.bluez.Adapter1 Powered >/dev/null 2>&1 && break
+    [ "$i" = 1 ] && [ -x "$BTD" ] && nohup "$BTD" -n -E </dev/null >/dev/null 2>&1 &
+    sleep 0.5
+  done
+  gdbus call --system --dest org.bluez --object-path "/org/bluez/$HCI" \
+    --method org.freedesktop.DBus.Properties.Set org.bluez.Adapter1 Powered "<true>" >/dev/null 2>&1 || true
+else
+  say "警告：btattach 未能挂出 hci，接收端可能起不来"
+fi
+
 say "U 盘 -> 车机 配置恢复（重装/换车时从 U 盘恢复配对与设置）..."
 CARPLAY_DATA_DIR="$D" sh "$B/usb-sync.sh" restore || true
 
