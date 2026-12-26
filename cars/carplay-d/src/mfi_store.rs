@@ -311,6 +311,7 @@ impl MfiStore {
                 }
                 Err(e) => {
                     // Files present but invalid: try the car's built-in chip next.
+                    eprintln!("MFi: 离线证书加载失败（将尝试车载芯片）: {e}");
                     *self.last_error.write() = Some(format!("离线证书无效，尝试车载芯片: {e}"));
                 }
             }
