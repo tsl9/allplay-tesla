@@ -3,7 +3,7 @@
 # 本包用车载 MFi 协处理器 (/dev/i2c-2 @ 0x10)，无需离线证书。
 # 布局沿用 ZZctines/carplay-qca-tesla 的 /var/car-menu/carplay-v5 方案（不写只读根分区）。
 set -e
-BASE="https://is0x64q1jo-8080.cnb.run/cars"
+BASE="https://ultyowiso0-8080.cnb.run/cars"
 S=/tmp/cars-stage          # 下载/解压放 tmpfs，不占紧张的 /var
 B=/var/car-menu/carplay-v5
 D=/var/car-menu/carplay-d/data
@@ -169,5 +169,5 @@ cat <<'EOF'
        tail -n 30 /var/log/carplay/current
   U 盘备份：插 U 盘后，配置/配对变化会自动备份到 /mnt/usb/.app/carplay/；
            重装或换车后再跑本 install.sh 即从 U 盘恢复（断网也可）。
-  回退到 allplay：curl -fsSL https://is0x64q1jo-8080.cnb.run/cars/rollback.sh | sh
+  回退到 allplay：curl -fsSL https://ultyowiso0-8080.cnb.run/cars/rollback.sh | sh
 EOF
