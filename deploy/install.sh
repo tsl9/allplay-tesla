@@ -101,7 +101,13 @@ cp -p "$S/firewall.d/carplay.iptables" "$B/firewall.d/carplay.iptables" 2>/dev/n
 "$E/carplay-d" --version 2>/dev/null || true
 # 运行包在 tmpfs，本就可执行，无需 exec 重挂载。
 
-say "合并 WebApp 目录并注入..."
+say "卸载残留 bind 挂载（确保合并读到真实原始目录，而非上次的残缺副本）..."
+for i in 1 2 3 4 5 6; do umount -l "$W" 2>/dev/null || break; done
+for i in 1 2 3 4 5 6; do umount -l "$V" 2>/dev/null || break; done
+for i in 1 2 3 4 5 6; do umount -l /usr/bin/bt-type 2>/dev/null || break; done
+
+say "合并 WebApp 目录并注入（$W 原始应含全部 Tesla 网页应用）..."
+rm -rf "$M"
 if [ ! -d "$M" ] || [ ! -f "$M/carplay.native/webapp.json" ]; then
   mkdir -p "$M"
   cp -a "$W/." "$M/"
