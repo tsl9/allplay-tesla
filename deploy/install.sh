@@ -142,29 +142,70 @@ ipt WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22
 say "清理暂存..."
 rm -rf "$S" 2>/dev/null || true
 
-say "拉起前排 BlueZ（用车机自带 btattach/bluetoothd 服务，含 QCA 固件初始化）..."
-# 清掉我们早期可能遗留的手动 btattach（-P h4 对 QCA 是错的），让车机服务接管 /dev/ttyBT
-pkill -f 'btattach -B /dev/ttyBT -P h4' 2>/dev/null || true
-pkill -f '/usr/libexec/bluetooth/bluetoothd -n -E' 2>/dev/null || true
+say "拉起前排 BlueZ（QCA 上电 + qca2 attach + bluetoothd）..."
+pkill -f 'btattach -B /dev/ttyBT' 2>/dev/null || true
+pkill -f '/usr/libexec/bluetooth/bluetoothd' 2>/dev/null || true
 sleep 1
-# 车机自带服务对 bluez-qca 用 qca2 协议+3M 波特+加载 gnnv20.bin 固件
-sv up btattach 2>/dev/null || sv start btattach 2>/dev/null || true
-sv up bluetoothd 2>/dev/null || sv start bluetoothd 2>/dev/null || true
-for i in $(seq 1 40); do
-  ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && \
-  gdbus call --system --dest org.bluez --object-path /org/bluez/hci0 \
-    --method org.freedesktop.DBus.Properties.Get org.bluez.Adapter1 Powered >/dev/null 2>&1 && break
+# 1) ★给 QCA 芯片上电（否则固件读超时、hci0 是死控制器）。断电重启一次干净复位。
+if command -v gpio >/dev/null 2>&1; then
+  gpio BMP-BT-REG-ON 0 2>/dev/null || true; sleep 2
+  gpio BMP-BT-REG-ON 1 2>/dev/null || true; sleep 2
+fi
+# 2) qca2 协议 + 3M 波特挂接（加载 gnnv20.bin/gnbtfw20.tlv 固件）
+modprobe hci_uart 2>/dev/null || true
+echo -n gnnv20.bin  > /sys/module/hci_uart/parameters/qca_firmware_name 2>/dev/null || true
+echo -n gnbtfw20.tlv > /sys/module/hci_uart/parameters/qca_rampatch_name 2>/dev/null || true
+echo -n 1 > /sys/module/hci_uart/parameters/qca_disable_ibs 2>/dev/null || true
+chgrp dialout /dev/ttyBT 2>/dev/null || true; chmod g+rw /dev/ttyBT 2>/dev/null || true
+nohup /usr/bin/btattach -B /dev/ttyBT -P qca2 -S 3000000 </dev/null >/dev/null 2>&1 &
+for i in $(seq 1 24); do ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && break; sleep 0.5; done
+# 3) D-Bus 策略：允许 root 拥有 org.bluez（bind-mount 覆盖，重启自动还原）
+mkdir -p /tmp/cars
+cat > /tmp/cars/bluetooth.conf <<'XMLEOF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="bsa"><allow own="org.bluez"/><allow send_destination="org.bluez"/></policy>
+  <policy user="root">
+    <allow own="org.bluez"/>
+    <allow send_destination="org.bluez"/>
+    <allow send_interface="org.bluez.Agent1"/>
+    <allow send_interface="org.bluez.Profile1"/>
+    <allow send_interface="org.bluez.MediaEndpoint1"/>
+    <allow send_interface="org.bluez.MediaPlayer1"/>
+    <allow send_interface="org.bluez.GattCharacteristic1"/>
+    <allow send_interface="org.bluez.GattDescriptor1"/>
+    <allow send_interface="org.bluez.LEAdvertisement1"/>
+    <allow send_interface="org.bluez.AdvertisementMonitor1"/>
+    <allow send_interface="org.freedesktop.DBus.ObjectManager"/>
+    <allow send_interface="org.freedesktop.DBus.Properties"/>
+  </policy>
+  <policy user="bt"><allow send_destination="org.bluez"/></policy>
+  <policy user="btd-helper"><allow send_destination="org.bluez"/></policy>
+  <policy user="wireplumber"><allow send_destination="org.bluez"/></policy>
+</busconfig>
+XMLEOF
+umount /etc/dbus-1/system.d/bluetooth.conf 2>/dev/null || true
+mount --bind /tmp/cars/bluetooth.conf /etc/dbus-1/system.d/bluetooth.conf 2>/dev/null || true
+dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig 2>/dev/null || true
+# 4) bluetoothd（root，全能力 + 策略允许拥有 org.bluez）
+nohup /usr/libexec/bluetooth/bluetoothd -n -E </dev/null >/dev/null 2>&1 &
+# 5) 等适配器注册并上电，标记前排
+HCI=""
+for i in $(seq 1 30); do
+  HCI=$(ls /sys/class/bluetooth/ 2>/dev/null | grep -m1 '^hci')
+  if [ -n "$HCI" ] && gdbus call --system --dest org.bluez --object-path "/org/bluez/$HCI" \
+       --method org.freedesktop.DBus.Properties.Get org.bluez.Adapter1 Powered 2>/dev/null | grep -q true; then break; fi
   sleep 1
 done
 HCI=$(ls /sys/class/bluetooth/ 2>/dev/null | grep -m1 '^hci')
 if [ -n "$HCI" ]; then
   mkdir -p /var/run/btd 2>/dev/null || true
   echo "$HCI" > /var/run/btd/bt-front 2>/dev/null || true
-  say "内核蓝牙适配器: $HCI"
   gdbus call --system --dest org.bluez --object-path "/org/bluez/$HCI" \
     --method org.freedesktop.DBus.Properties.Set org.bluez.Adapter1 Powered "<true>" >/dev/null 2>&1 || true
+  say "前排 BlueZ 就绪: $HCI"
 else
-  say "警告：btattach/bluetoothd 未拉起 hci，接收端可能起不来（看 /var/log/btattach、/var/log/bluetoothd）"
+  say "警告：hci 未就绪（看 dmesg 的 QCA 固件下载与 -110 超时）"
 fi
 
 say "U 盘 -> 车机 配置恢复（重装/换车时从 U 盘恢复配对与设置）..."
