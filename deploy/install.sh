@@ -52,9 +52,8 @@ chmod 700 "$B/run" "$B/run/v3"
 id log >/dev/null 2>&1 && { chown log:log /var/log/carplay; chmod 700 /var/log/carplay; }
 id bt  >/dev/null 2>&1 && { chown -R bt:bt "$D"; chmod 700 "$D" "$D/offline-mfi"; }
 
-say "落位二进制与脚本..."
-cp -p "$S/carplay-d" "$B/carplay-d"; chmod 755 "$B/carplay-d"
-cp -f "$B/carplay-d" "$E/carplay-d"; chmod 755 "$E" "$E/carplay-d"
+say "落位二进制与脚本（只保留 exec 一份，省空间）..."
+cp -p "$S/carplay-d" "$E/carplay-d"; chmod 755 "$E" "$E/carplay-d"
 cp -p "$S/start.sh" "$B/start.sh"; cp -p "$S/check.sh" "$B/check.sh"; cp -p "$S/stop.sh" "$B/stop.sh"
 cp -p "$S/bt-type" "$B/bt-type"
 cp -p "$S/usb-sync.sh" "$B/usb-sync.sh" 2>/dev/null || true
