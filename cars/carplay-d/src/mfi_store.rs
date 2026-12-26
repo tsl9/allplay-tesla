@@ -176,27 +176,35 @@ pub fn try_hardware_mfi() -> Result<LoadedMfi, String> {
         return Err(format!("i2c 总线不存在: {bus}"));
     }
 
-    let transport = LinuxI2cTransport::open(&bus).map_err(|e| format!("打开 {bus} 失败: {e}"))?;
+    let transport = LinuxI2cTransport::open(&bus)
+        .map_err(|e| format!("打开 {bus} 失败（检查进程用户是否在 i2c 组）: {e}"))?;
     let client = MfiAuthenticationClient::new(transport, addr)
         .map_err(|e| format!("MFi 协处理器初始化失败: {e}"))?;
 
-    // A real coprocessor answers the protocol-major register and holds a certificate.
+    // Presence gate: a real coprocessor answers the protocol-major register.
+    // (On this chip reg 0x02 reads 0x03 for MFi v3.) Certificate/signing happen
+    // during the CarPlay handshake; do NOT require a cert pre-read here, since a
+    // transient read must not keep the whole receiver in standby.
     let major = client
         .protocol_major()
         .map_err(|e| format!("未检测到 MFi 芯片 @ {bus} 0x{addr:02x}: {e}"))?;
-    let certificate = client
-        .read_certificate(DEFAULT_MAXIMUM_CERTIFICATE_OUTPUT_LENGTH)
-        .map_err(|e| format!("读取 MFi 证书失败: {e}"))?;
-    if certificate.is_empty() {
-        return Err("MFi 芯片证书为空".to_owned());
-    }
+    eprintln!("MFi: 使用车载协处理器 v{major} @ {bus} 0x{addr:02x}");
 
-    let cert_sha256 = hex::encode(Sha256::digest(&certificate));
+    // Best-effort certificate pre-read, only to populate status fields.
+    let (cert_sha256, cert_bytes) =
+        match client.read_certificate(DEFAULT_MAXIMUM_CERTIFICATE_OUTPUT_LENGTH) {
+            Ok(c) if !c.is_empty() => (hex::encode(Sha256::digest(&c)), c.len()),
+            Ok(_) => (String::new(), 0),
+            Err(e) => {
+                eprintln!("MFi: 证书预读失败（握手时再读）: {e}");
+                (String::new(), 0)
+            }
+        };
     Ok(LoadedMfi {
         authenticator: Arc::new(client),
         key_type: format!("硬件 MFi 协处理器 v{major} ({bus} @ 0x{addr:02x})"),
         cert_sha256,
-        cert_bytes: certificate.len(),
+        cert_bytes,
         signatures: Arc::new(AtomicUsize::new(0)),
     })
 }
