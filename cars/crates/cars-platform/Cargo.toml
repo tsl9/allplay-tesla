@@ -1,0 +1,43 @@
+[package]
+name = "cars-platform"
+description = "OS glue behind traits: Bluetooth RFCOMM, USB backends, mDNS, network interfaces, the current Wi-Fi network, macOS NCM lookup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+usb-libusb = ["dep:rusb"]
+
+[dependencies]
+cars-core.workspace = true
+cars-mfi.workspace = true
+cars-usb.workspace = true
+crossbeam-channel.workspace = true
+if-addrs.workspace = true
+mdns-sd.workspace = true
+nusb.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer.workspace = true
+futures-core.workspace = true
+libc.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rusb = { workspace = true, optional = true }
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-io-bluetooth.workspace = true
+
+[lints]
+workspace = true

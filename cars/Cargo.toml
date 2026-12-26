@@ -1,0 +1,101 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "carplay-d"]
+exclude = ["vendor/openh264-sys2"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.90"
+
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+type_complexity = "allow"
+too_many_arguments = "allow"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[workspace.dependencies]
+cars-core = { path = "crates/cars-core" }
+cars-crypto = { path = "crates/cars-crypto" }
+cars-plist = { path = "crates/cars-plist" }
+cars-mfi = { path = "crates/cars-mfi" }
+cars-iap2 = { path = "crates/cars-iap2" }
+cars-airplay = { path = "crates/cars-airplay" }
+cars-usb = { path = "crates/cars-usb" }
+cars-platform = { path = "crates/cars-platform" }
+cars-media = { path = "crates/cars-media" }
+cars-session = { path = "crates/cars-session" }
+cars-testkit = { path = "crates/cars-testkit" }
+
+ab_glyph = "0.2.33"
+aes = "0.9.4"
+anyhow = "1.0.105"
+base64 = "0.23.1"
+block2 = "0.6.2"
+bluer = { version = "0.17.4", features = ["rfcomm", "bluetoothd"] }
+chacha20poly1305 = "0.11.0"
+clap = { version = "4.6.10", features = ["derive"] }
+cms = "0.2.3"
+cpal = "0.18.2"
+futures-core = "0.3"
+crossbeam-channel = "0.5.17"
+ctrlc = { version = "3.4.7", features = ["termination"] }
+ctr = "0.10.1"
+dirs = "7.0.0"
+ed25519-dalek = "3.0.0"
+ffmpeg-next = "9.1.0"
+hkdf = "0.13.0"
+if-addrs = { version = "0.16.0", features = ["link-local"] }
+indexmap = "2.15.0"
+libc = "0.2.191"
+mdns-sd = "0.22.1"
+num-bigint = "0.5.1"
+nusb = "0.2.9"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-io-bluetooth = "0.3.2"
+objc2-media-player = { version = "0.3.2", default-features = false, features = ["std", "block2", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent"] }
+openh264 = "0.9.10"
+opus = "0.4.0"
+p256 = { version = "0.14.0", features = ["ecdsa"] }
+parking_lot = "0.13.0"
+pem = "4.0.0"
+png = "0.18.1"
+rand = "0.10.5"
+rsa = { version = "0.10.0", features = ["pkcs1v15"] }
+rubato = "5.1.1"
+rusb = "0.9.4"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp"] }
+socket2 = { version = "0.6.7", features = ["all"] }
+symphonia = { version = "0.6.1", features = ["aac"] }
+thiserror = "2.0.21"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+tokio = { version = "1.54.2", features = ["rt", "sync", "time", "macros"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+wgpu = "31.0.1"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Devices_Bluetooth", "Win32_System_IO"] }
+winit = "0.30.13"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+x509-cert = "0.3.1"
+x509-parser = "0.18.1"
+
+# OpenH264 with fixes for the iPhone's long-term references and for a DPB slot leak; see "cars patch" in its sources.
+[patch.crates-io]
+openh264-sys2 = { path = "vendor/openh264-sys2" }
+socket-pktinfo = { path = "vendor/socket-pktinfo" }

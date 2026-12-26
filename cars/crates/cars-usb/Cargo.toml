@@ -1,0 +1,31 @@
+[package]
+name = "cars-usb"
+description = "Wired transport: USB host traits, mode switch, USBMUX, usbmuxd, Lockdown, NCM and userspace IP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+cars-core.workspace = true
+cars-crypto.workspace = true
+cars-mfi.workspace = true
+cars-plist.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+pem.workspace = true
+rand.workspace = true
+rsa.workspace = true
+rustls.workspace = true
+smoltcp.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+x509-cert.workspace = true
+
+[dev-dependencies]
+x509-parser.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,49 @@
+[package]
+name = "carplay-d"
+version = "1.0.2"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "PlaidBox pure-software offline-MFi wired & wireless Apple CarPlay daemon for Tesla INFOZ"
+
+[dependencies]
+cars-media.workspace = true
+anyhow = "1.0"
+axum = { version = "0.8", features = ["ws", "json"] }
+base64 = "0.22"
+bytes = "1"
+cars-airplay = { path = "../crates/cars-airplay" }
+cars-core = { path = "../crates/cars-core" }
+cars-crypto = { path = "../crates/cars-crypto" }
+cars-iap2 = { path = "../crates/cars-iap2" }
+cars-mfi = { path = "../crates/cars-mfi" }
+cars-platform = { path = "../crates/cars-platform" }
+cars-plist = { path = "../crates/cars-plist" }
+cars-session = { path = "../crates/cars-session" }
+cars-testkit = { path = "../crates/cars-testkit" }
+cars-usb = { path = "../crates/cars-usb" }
+cms.workspace = true
+crossbeam-channel.workspace = true
+futures-util = "0.3"
+hex = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1", "server-auto"] }
+if-addrs.workspace = true
+libc.workspace = true
+p256 = { version = "0.14.0", features = ["ecdsa", "pkcs8"] }
+parking_lot.workspace = true
+rand.workspace = true
+rsa = { version = "0.10.0", features = ["pkcs1v15", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+sha1 = { version = "0.11.0", features = ["oid"] }
+sha2 = { version = "0.11.3", features = ["oid"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "signal", "process"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[lints]
+workspace = true

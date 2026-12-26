@@ -1,26 +1,9 @@
-# Build output
-/build/
-/build-*/
-/out/
-cmake-build-*/
-CMakeUserPresets.json
-compile_commands.json
-.cache/
-*.o
-*.a
-*.so
-*.so.*
-/special/appbox-inject/ptrace_call
-/special/appbox-inject/touchinject
-/special/appbox-inject/xpin_add
+# Rust build output
+/target/
+/cars/target/
+**/*.rs.bk
 
-# Unused historical special tools (archived out of the build tree)
-/unused/
-
-# Local QEMU simulator lab for 2026.26.6.5
-/qemu-port/
-
-# Release packages
+# Release packages / deploy bundles
 /dist/
 *.tgz
 *.tar
@@ -29,29 +12,17 @@ compile_commands.json
 *.zip
 *.sha256
 
-# Firmware files and target libraries, supplied locally (see DEVELOPMENT.md)
-/third_party/ffmpeg/
-/third_party/qtcar/
-/rootfs_dump/
-/qtcar_remote_bundle/
-
-# Device identity, pairing state and keys. Never commit these.
-identity/
-phone-state/
-wired-pair/
-pairing_id
-controller_id
-controller_ltpk
-device_id
-iap2.args
-*.crt
-*.key
+# Apple MFi identity, device keys and pairing state. NEVER commit these.
+*.pk8
+*.p7b
 *.pem
 *.der
 *.p12
 *.pfx
-*.pk8
-*.p7b
+*.key
+*.crt
+identity/
+offline-mfi/
 .env
 .env.*
 

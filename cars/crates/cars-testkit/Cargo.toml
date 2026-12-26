@@ -1,0 +1,22 @@
+[package]
+name = "cars-testkit"
+description = "A fake iPhone (AirPlay controller) and scripted iAP2 peers for tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+cars-airplay.workspace = true
+cars-core.workspace = true
+cars-crypto.workspace = true
+cars-iap2.workspace = true
+cars-plist.workspace = true
+crossbeam-channel.workspace = true
+num-bigint.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

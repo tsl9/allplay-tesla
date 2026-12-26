@@ -1,0 +1,32 @@
+[package]
+name = "cars-media"
+description = "Video decode, audio mixing and output, microphone capture, and the CarPlay media sink"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+ffmpeg = ["dep:ffmpeg-next"]
+
+[dependencies]
+cars-airplay.workspace = true
+cars-core.workspace = true
+cars-plist.workspace = true
+cpal.workspace = true
+crossbeam-channel.workspace = true
+ffmpeg-next = { workspace = true, optional = true }
+openh264.workspace = true
+opus.workspace = true
+parking_lot.workspace = true
+rubato.workspace = true
+symphonia.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+cars-crypto.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,41 @@
+cars: a desktop CarPlay receiver in Rust
+Copyright (C) 2026 the cars authors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License, version 3 only, as published by
+the Free Software Foundation. See LICENSE for the full text.
+
+cars is a port to Rust of the following GPL-3.0 projects. Each ported source
+file names the file it was derived from in its header.
+
+  ChairPlay by NumberOneBot
+    https://github.com/NumberOneBot/ChairPlay
+    The desktop CarPlay receiver whose shell, media and wireless bring-up
+    this port follows.
+
+  DiPlay by shihabal3amri
+    https://github.com/shihabal3amri/DiPlay
+    The CarPlay receiver for Android head units whose protocol core
+    (AirPlay/CarPlay session, iAP2, MFi, USBMUX, Lockdown, NCM) is ported here.
+
+  xcertplay by shilapi
+    https://github.com/shilapi/xcertplay
+    The CarPlay receiver on which DiPlay is based.
+
+  Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+    A foundational CarPlay reference for xcertplay and, through it, DiPlay
+    and ChairPlay.
+
+cars is a separate project, not affiliated with the authors of these projects.
+
+The HUD's text is set in Inter by The Inter Project Authors
+(https://github.com/rsms/inter), licensed under the SIL Open Font License 1.1;
+see crates/cars-app/assets/fonts/Inter-OFL.txt.
+
+CarPlay, iPhone, AirPlay, Siri and MFi are trademarks of Apple Inc. cars is not
+affiliated with, endorsed by or certified by Apple.
+
+No Apple MFi identity, private key or certificate is shipped with cars or
+stored in this repository. To connect a phone, supply your own key files
+(identity.pk8 and certificate.p7b) in the configuration directory or attach an
+MFi authentication coprocessor.

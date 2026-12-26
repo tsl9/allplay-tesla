@@ -1,0 +1,31 @@
+[package]
+name = "cars-session"
+description = "Wireless and wired bring-up, the phone-facing API, discovery and network choice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cars-airplay.workspace = true
+cars-core.workspace = true
+cars-crypto.workspace = true
+cars-iap2.workspace = true
+cars-media.workspace = true
+cars-mfi.workspace = true
+cars-platform.workspace = true
+cars-plist.workspace = true
+cars-usb.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+cars-testkit.workspace = true
+cms.workspace = true
+p256.workspace = true
+
+[lints]
+workspace = true

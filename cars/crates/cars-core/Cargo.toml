@@ -1,0 +1,15 @@
+[package]
+name = "cars-core"
+description = "Byte-stream and socket traits, OsNetStack, clocks, diagnostics and byte helpers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+if-addrs.workspace = true
+parking_lot.workspace = true
+socket2.workspace = true
+
+[lints]
+workspace = true
