@@ -4,7 +4,7 @@
 # 布局沿用 ZZctines/carplay-qca-tesla 的 /var/car-menu/carplay-v5 方案（不写只读根分区）。
 set -e
 BASE="https://is0x64q1jo-8080.cnb.run/cars"
-S=/var/car-menu/stage-cars
+S=/tmp/cars-stage          # 下载/解压放 tmpfs，不占紧张的 /var
 B=/var/car-menu/carplay-v5
 D=/var/car-menu/carplay-d/data
 E=$B/exec
@@ -16,16 +16,45 @@ SV=$B/sandbox-vars
 say(){ echo "[cars] $*"; }
 test "$(id -u)" = 0 || { echo "需要 root"; exit 1; }
 
-say "下载部署包..."
-rm -rf "$S"; mkdir -p "$S"
-curl -fsSL "$BASE/cars-bundle.tar.gz" -o "$S/cars-bundle.tar.gz"
-EXPECT=$(curl -fsSL "$BASE/cars-bundle.sha256" 2>/dev/null || echo "")
-if [ -n "$EXPECT" ]; then
-  GOT=$(sha256sum "$S/cars-bundle.tar.gz" | cut -d' ' -f1)
-  [ "$GOT" = "$EXPECT" ] || { echo "[cars] 校验失败 expect=$EXPECT got=$GOT"; exit 1; }
+say "定位 U 盘配置文件夹..."
+# 下载的东西都放 U 盘（/mnt/usb/.app/carplay/pkg/），不占紧张的 /var；可离线重装。
+USB="${CARPLAY_USB_HOME:-}"
+if [ -z "$USB" ]; then
+  for base in /mnt/usb /media/*/ /mnt/*/; do
+    [ -d "$base" ] || continue
+    case "$base" in */) USB="${base}.app/carplay" ;; *) USB="$base/.app/carplay" ;; esac
+    break
+  done
+  [ -z "$USB" ] && USB="/mnt/usb/.app/carplay"
 fi
-gzip -dc "$S/cars-bundle.tar.gz" | tar -xf - -C "$S"
-rm -f "$S/cars-bundle.tar.gz"
+PKGDIR="$USB/pkg"
+usb_ok=0
+if mkdir -p "$PKGDIR" 2>/dev/null && ( : > "$USB/.wt" ) 2>/dev/null; then rm -f "$USB/.wt"; usb_ok=1; fi
+
+EXPECT=$(curl -fsSL "$BASE/cars-bundle.sha256" 2>/dev/null || echo "")
+if [ "$usb_ok" = 1 ]; then
+  TARBALL="$PKGDIR/cars-bundle.tar.gz"
+  if [ -f "$TARBALL" ] && [ -n "$EXPECT" ] && [ "$(sha256sum "$TARBALL" 2>/dev/null | cut -d' ' -f1)" = "$EXPECT" ]; then
+    say "使用 U 盘已有安装包（离线，不下载）: $TARBALL"
+  else
+    say "下载安装包到 U 盘 $PKGDIR ..."
+    curl -fsSL "$BASE/cars-bundle.tar.gz" -o "$TARBALL.tmp" && mv -f "$TARBALL.tmp" "$TARBALL" || { echo "[cars] 下载失败"; exit 1; }
+    if [ -n "$EXPECT" ] && [ "$(sha256sum "$TARBALL" | cut -d' ' -f1)" != "$EXPECT" ]; then echo "[cars] 校验失败"; exit 1; fi
+  fi
+  # 脚本本身与回退脚本也存 U 盘，便于断网重装：bash /mnt/usb/.app/carplay/install.sh
+  curl -fsSL "$BASE/install.sh"  -o "$USB/install.sh"  2>/dev/null || true
+  curl -fsSL "$BASE/rollback.sh" -o "$USB/rollback.sh" 2>/dev/null || true
+  [ -n "$EXPECT" ] && printf '%s\n' "$EXPECT" > "$PKGDIR/cars-bundle.sha256" 2>/dev/null || true
+else
+  say "U 盘不可用：临时下载到 /tmp（仅本次用）"
+  mkdir -p "$S"; TARBALL="$S/cars-bundle.tar.gz"
+  curl -fsSL "$BASE/cars-bundle.tar.gz" -o "$TARBALL" || { echo "[cars] 下载失败"; exit 1; }
+  if [ -n "$EXPECT" ] && [ "$(sha256sum "$TARBALL" | cut -d' ' -f1)" != "$EXPECT" ]; then echo "[cars] 校验失败"; exit 1; fi
+fi
+
+say "解压到临时目录 $S（tmpfs，随后只把必要文件落到 /var）..."
+rm -rf "$S"; mkdir -p "$S"
+gzip -dc "$TARBALL" | tar -xf - -C "$S"
 
 say "停止旧的 allplay-tesla（释放 /dev/ttyBT 与 /dev/i2c-2）..."
 sv down allplay-rootd 2>/dev/null || true
@@ -110,6 +139,9 @@ ipt WLAN1_INPUT 1 -i wlan1 -s 0.0.0.0/32 -d 255.255.255.255/32 -p udp --sport 68
 ipt WLAN1_INPUT 1 -i wlan1 -m iprange --src-range 192.168.22.35-192.168.22.97 -d 192.168.22.2/32 -p udp --sport 68 --dport 67 -j ACCEPT
 ipt WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -d 255.255.255.255/32 -p udp --sport 67 --dport 68 -m owner --uid-owner 0 -j ACCEPT
 ipt WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22.35-192.168.22.97 -p udp --sport 67 --dport 68 -m owner --uid-owner 0 -j ACCEPT
+
+say "清理暂存..."
+rm -rf "$S" 2>/dev/null || true
 
 say "U 盘 -> 车机 配置恢复（重装/换车时从 U 盘恢复配对与设置）..."
 CARPLAY_DATA_DIR="$D" sh "$B/usb-sync.sh" restore || true

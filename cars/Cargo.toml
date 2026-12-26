@@ -22,6 +22,10 @@ too_many_arguments = "allow"
 [profile.dev.package."*"]
 opt-level = 3
 
+# 车机 /var 空间紧张，发布构建去符号以缩小二进制。
+[profile.release]
+strip = true
+
 [workspace.dependencies]
 cars-core = { path = "crates/cars-core" }
 cars-crypto = { path = "crates/cars-crypto" }
