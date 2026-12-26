@@ -6,10 +6,15 @@
 
 相对上游，本分支的改动：
 
-- **车载 MFi 芯片认证**：改 `carplay-d` 用车机内置的 Apple MFi 协处理器
-  （`/dev/i2c-2` @ `0x10`，Apple coprocessor 3.0），**无需导入离线证书**
-  `identity.pk8` / `certificate.p7b`。见 `cars/carplay-d/src/mfi_store.rs` 的
-  `try_hardware_mfi()`。可用环境变量 `CARPLAY_MFI_I2C_BUS` / `CARPLAY_MFI_I2C_ADDR` 覆盖。
+- **MFi 认证双通道**：`carplay-d` 的 `reload_from_disk` **优先用离线证书**
+  （`identity.pk8` / `certificate.p7b`，若已导入）；没有或无效时，自动回落到
+  车机内置的 Apple MFi 协处理器（`/dev/i2c-2` @ `0x10`，Apple coprocessor 3.0），
+  因此在本车**无需离线证书也能认证**。见 `cars/carplay-d/src/mfi_store.rs` 的
+  `reload_from_disk()` 与 `try_hardware_mfi()`；芯片位置可用环境变量
+  `CARPLAY_MFI_I2C_BUS` / `CARPLAY_MFI_I2C_ADDR` 覆盖。
+- **U 盘备份/恢复**：`deploy/usb-sync.sh` 把配对身份与设置备份到
+  `/mnt/usb/.app/carplay/`，重装/换车后由 `install.sh` 从 U 盘恢复；
+  U 盘可选，拔掉不影响运行。
 - **前排蓝牙 UART 默认值**：`uart_bt_tty` 默认 `/dev/ttyBT`
   （见 `cars/carplay-d/src/main.rs` 的 `def_uart_bt_tty`）。
 - **一键部署**：`deploy/` 下的 `install.sh` / `rollback.sh`，以及去掉离线证书
