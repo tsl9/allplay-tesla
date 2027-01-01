@@ -1,0 +1,15 @@
+#!/bin/bash
+
+export CHROMIUM_CONFIG_INSTANCE_ID="carplay.native"
+export CHROMIUM_CONFIG_X11_WINDOW_NAME="WebApp.carplay.native"
+export CHROMIUM_CONFIG_SHOW_ADDRESS_BAR="false"
+export CHROMIUM_CONFIG_STARTING_URL="http://127.0.0.1:29941/"
+export CHROMIUM_CONFIG_EXTENSIONS=("scrollbar" "text-selection")
+export CHROMIUM_CONFIG_LOCAL_HTTP_DIRECTORY="/usr/tesla/UI/assets/web-apps/carplay.native/http"
+export CHROMIUM_CONFIG_REQUIRES_WEBSOCKET="true"
+export CHROMIUM_CONFIG_DEBUG_LOGS_ENABLED="false"
+export CHROMIUM_CONFIG_START_WITH_CLEAN_CACHE="true"
+export CHROMIUM_CONFIG_ALLOW_BASE_CONNECTIVITY="true"
+export CHROMIUM_CONFIG_SANDBOX_PROFILE="chromium"
+export CHROMIUM_CONFIG_HTTP_SANDBOX_PROFILE="chromium-webapp-http"
+export CHROMIUM_CONFIG_ADAPTER_SANDBOX_PROFILE="chromium-webapp-adapter"

@@ -1,0 +1,34 @@
+{
+  "carplay.native": {
+    "title": "CarPlay",
+    "url": "http://127.0.0.1:29941/",
+    "platforms": [
+      "infoz",
+      "ice",
+      "krk2e"
+    ],
+    "useBrowserDeepLink": false,
+    "allowedUrls": [
+      "^http://127\\.0\\.0\\.1:29941/.*",
+      "^http://127\\.0\\.0\\.1:49530/.*"
+    ],
+    "showLoading": false,
+    "iconImage": "./icon.png",
+    "buttonImage": "",
+    "showInLauncher": true,
+    "appIconIsVisibleExpression": "{true}",
+    "allowInDrive": true,
+    "canMaximizeAppWindow": true,
+    "showAppWindowTopBar": true,
+    "appWindowDefaultOpensToMaximized": false,
+    "appWindowDefaultOpensToWindowed": true,
+    "isBackgroundMainlyDark": true,
+    "appWindowBackgroundColorDefinition": "#000000 #000000 #000000",
+    "verticalOffsetForTopAppWindowBar": 0,
+    "allowedWithBaseConnectivity": true,
+    "zoom": {
+      "default": 0.0
+    },
+    "appSignalsLoadingFinished": false
+  }
+}

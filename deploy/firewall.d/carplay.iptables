@@ -1,0 +1,27 @@
+# Application policy for the INFOZ QCA standalone AP lab profile.
+# Sourced by the image's IPv4 filter loader, including before wlan1 exists.
+# The dedicated AP owns 192.168.22.2/24. Exclude network, gateway, local and broadcast.
+if id -u bt >/dev/null 2>&1; then
+    printf '%s\n' \
+      '-I WLAN1_INPUT 1 -i wlan1 -m iprange --src-range 192.168.22.3-192.168.22.254 -d 192.168.22.2/32 -p tcp -m multiport --dports 7000,7011,7012 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT' \
+      '-I WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22.3-192.168.22.254 -p tcp -m multiport --sports 7000,7011,7012 -m owner --uid-owner bt -m conntrack --ctstate ESTABLISHED -j ACCEPT'
+fi
+
+# App audio only. Voice packets originate from the two dedicated uplink ports.
+# The receiver restricts the peer to this session. No IP forwarding.
+if test "$(/usr/bin/bt-type)" = bluez-qca && id -u bt >/dev/null 2>&1; then
+    printf '%s\n' '-I WLAN1_INPUT 1 -i wlan1 -m iprange --src-range 192.168.22.35-192.168.22.97 -d 192.168.22.2/32 -p udp --dport 7020:7027 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT'
+fi
+
+if test "$(/usr/bin/bt-type)" = bluez-qca && id -u bt >/dev/null 2>&1; then
+    printf '%s\n' '-I WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22.35-192.168.22.97 -p udp --sport 7028:7029 --dport 1024:65535 -m owner --uid-owner bt -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT'
+fi
+
+# DHCP on the dedicated AP only. The server socket is opened by the manager.
+if test "$(/usr/bin/bt-type)" = bluez-qca;then
+    printf '%s\n' \
+      '-I WLAN1_INPUT 1 -i wlan1 -s 0.0.0.0/32 -d 255.255.255.255/32 -p udp --sport 68 --dport 67 -j ACCEPT' \
+      '-I WLAN1_INPUT 1 -i wlan1 -m iprange --src-range 192.168.22.35-192.168.22.97 -d 192.168.22.2/32 -p udp --sport 68 --dport 67 -j ACCEPT' \
+      '-I WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -d 255.255.255.255/32 -p udp --sport 67 --dport 68 -m owner --uid-owner 0 -j ACCEPT' \
+      '-I WLAN1_OUTPUT 1 -o wlan1 -s 192.168.22.2/32 -m iprange --dst-range 192.168.22.35-192.168.22.97 -p udp --sport 67 --dport 68 -m owner --uid-owner 0 -j ACCEPT'
+fi

@@ -1,0 +1,17 @@
+#!/bin/sh
+
+if [ -f /usr/bin/is-tcu-available ] && is-tcu-available; then
+    MODEM_TYPE=$(modem-type); case "$MODEM_TYPE" in 
+        tcu) echo bluez-tcu ;;
+        *)
+            echo qca-"$MODEM_TYPE"
+        ;;
+    esac;
+else
+    if [ -d /sys/bus/platform/devices/BTQC6595:00 ]; then
+        echo bluez-qca;
+    else
+        echo bluez-bcm;
+    fi;
+fi
+
