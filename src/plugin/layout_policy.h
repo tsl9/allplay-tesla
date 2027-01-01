@@ -1,4 +1,5 @@
 #pragma once
+#include "driver_alerts.h"
 #include "layout_protocol.h"
 #include "qtcar_display.h"
 #include <optional>
@@ -14,7 +15,7 @@ enum class Action { Idle, Shrink, Select, Dismiss, Present };
 // First failed layout gate. Never carry raw input values into the trace.
 enum class ExpandBlock {
     Ready, Inactive, Popup, Reversing, Covered, AppNotAllowed, GearUnknown, GearReverse,
-    NeedsCluster, WidthPolicy
+    WidthPolicy
 };
 
 // Metadata from the same read that produced WindowState::gear. No raw shift value.
@@ -30,17 +31,19 @@ struct GearReadInfo {
 
 struct WindowState {
     Gear gear = Gear::Unknown;
+    bool assumedPark = false; // Missing gear data may allow layout, never a shift.
     ScreenState screen = ScreenState::Unknown;
     bool connected = false;
     bool active = false, otherApp = false, covered = false;
     bool allowed = false, wide = false;
     bool presented = false; // content view is reparented to the center display
     bool settled = true;    // QtCar has finished opening/resizing the active app
-    bool parkAssist = false; // the cluster is showing the proximity visualization
-    bool driverAlert = false;
+    driver_alerts::Mask warnings = 0;
     GearReadInfo gearRead;
 
-    bool needsCluster() const { return parkAssist || driverAlert; }
+    bool parkAssist() const { return warnings & driver_alerts::ParkAssist; }
+    bool driverAlert() const { return warnings & ~driver_alerts::ParkAssist; }
+    bool needsCluster() const { return warnings != 0; }
 };
 
 // QtCar normally releases a user-opened gear strip after five seconds.
@@ -75,17 +78,18 @@ class LayoutPolicy {
     // Give QtCar time to start its intro and the input link time to
     // expire a stale pre-sleep session (750 ms).
     static constexpr long long wakeSettleMs = 900;
-    bool autoRestore = true;
+    bool autoRestore = true, fixedSize = false;
     long long rightWindowMs = ALLPLAY_RESTORE_DEFAULT_SECONDS * 1000;
     Layout restore = Layout::Off, saved = Layout::Off;
     bool camera = false, reversing = false, wantWide = false;
-    // Timestamp of a valid toolbar request received during slide-in. Keep
+    driver_alerts::Mask manualWarnings = 0;
+    // Timestamp of a valid toolbar request received during a transition. Keep
     // it separate from wantWide so it cannot become a saved layout.
     std::optional<long long> legacyFullRequested;
     bool lastWide = false, lastPark = false;
     long long lastForeground = -1000;
     long long deadline = 0, retry = 0, nextShrink = 0;
-    bool rightOpened = false;
+    bool rightOpened = false, driverRestore = false;
     long long rightSince = -1;
     struct Wake {
         bool pending = false, selected = false, seenActive = false;
@@ -95,6 +99,10 @@ class LayoutPolicy {
 
     static bool fullWidthGear(Gear gear) {
         return gear == Gear::Park || gear == Gear::Drive;
+    }
+
+    driver_alerts::Mask unhandledWarnings(driver_alerts::Mask current) const {
+        return fixedSize ? 0 : current & ~manualWarnings;
     }
 
     ExpandBlock rightBlock(const WindowState &s) const {
@@ -113,37 +121,52 @@ class LayoutPolicy {
 
     bool canExpand(const WindowState &s, ExpandBlock *why = nullptr) const {
         auto block = s.active ? rightBlock(s) : ExpandBlock::Inactive;
-        if (block == ExpandBlock::Ready && s.needsCluster()) block = ExpandBlock::NeedsCluster;
         if (block == ExpandBlock::Ready && !fullWidthGear(s.gear)) block = ExpandBlock::WidthPolicy;
         if (why) *why = block;
         return block == ExpandBlock::Ready;
     }
 
+    bool canRequestExpand(const WindowState &s, ExpandBlock *why = nullptr) const {
+        if (canExpand(s, why)) return true;
+        // During an automatic return to the right in Drive, the toolbar
+        // can outlive the foreground app or a temporary popup. Accept a
+        // tap now, but still require canExpand() before moving any layers.
+        return s.gear == Gear::Drive && (restore == Layout::Full || wantWide) &&
+               !wake.pending && !s.wide && !s.presented && !s.otherApp &&
+               s.screen != ScreenState::Inactive && s.allowed && !camera && !reversing;
+    }
+
     void rememberForeground(const WindowState &s, long long now) {
         lastForeground = now;
         lastWide = s.wide || s.presented;
-        lastPark = s.gear == Gear::Park;
+        if (!s.assumedPark) lastPark = s.gear == Gear::Park;
     }
 
-    void cancelRestore() {
+    void cancelRestore(driver_alerts::Mask keepWarnings = 0) {
+        manualWarnings = keepWarnings;
         legacyFullRequested.reset();
         wake = {};
         restore = Layout::Off;
         lastForeground = -1000;
-        rightOpened = false;
+        lastPark = false;
+        rightOpened = driverRestore = false;
         rightSince = -1;
     }
 
     void resetTimers(long long now) {
         deadline = now + restoreTimeoutMs;
         retry = now;
-        rightOpened = false;
+        rightOpened = driverRestore = false;
         rightSince = -1;
     }
 
     void interrupted(const WindowState &s, long long now) {
+        manualWarnings = 0;
         legacyFullRequested.reset();
-        if (s.otherApp) {
+        const bool recent = now - lastForeground <= foregroundGraceMs;
+        // Don't turn a passive wait for foreground after a driver alert into
+        // a Select request when an unrelated camera appears much later.
+        if (s.otherApp || (driverRestore && !s.active && !recent)) {
             cancelRestore();
         } else if (wake.pending) {
             // The camera can dismiss a still-opening window. Keep the wake
@@ -153,7 +176,6 @@ class LayoutPolicy {
         } else if (restore == Layout::Off) {
             // The host may drop foreground or shrink before a popup or gear
             // notification. A second interruption keeps the original width.
-            const bool recent = now - lastForeground <= foregroundGraceMs;
             if (s.active || recent)
                 restore = s.wide || s.presented || wantWide || (recent && lastWide)
                         ? Layout::Full : Layout::Right;
@@ -169,7 +191,7 @@ class LayoutPolicy {
     }
 
     Action expand() {
-        cancelRestore();
+        cancelRestore(manualWarnings);
         wantWide = true;
         return Action::Present;
     }
@@ -184,9 +206,10 @@ class LayoutPolicy {
             if (s.screen != ScreenState::Ready || now - wake.readySince < wakeSettleMs ||
                 !s.connected || !fullWidthGear(s.gear) || s.needsCluster()) return Action::Idle;
         }
-        // Warnings can overlap and outlast the restore timeout. Start
-        // a fresh retry budget when the last one clears.
-        if (rightOpened && s.needsCluster()) deadline = 0;
+        // A driver warning may temporarily leave QtCar with no active app.
+        // Never select it here. Give the host time to return it after the
+        // last warning, and don't time out a still-active window under a popup.
+        if (rightOpened && (s.needsCluster() || (driverRestore && s.active))) deadline = 0;
         else if (!deadline) deadline = now + restoreTimeoutMs;
         // Once the window has opened, the configured hold is additional
         // to the retry budget. Even a 10 s hold must be able to complete.
@@ -198,7 +221,7 @@ class LayoutPolicy {
             // Never reselect after a swipe closed the window. Allow a camera
             // signal just after foreground loss to restart the sequence.
             rightSince = -1;
-            if (now - lastForeground > foregroundGraceMs) cancelRestore();
+            if (!driverRestore && now - lastForeground > foregroundGraceMs) cancelRestore();
             return Action::Idle;
         }
         if (rightOpened) lastForeground = now;
@@ -212,7 +235,7 @@ class LayoutPolicy {
             retry = now + 1800;
             return Action::Select;
         }
-        if (wake.pending && s.presented && s.settled && restore == Layout::Full) {
+        if ((wake.pending || fixedSize) && s.presented && s.settled && restore == Layout::Full) {
             cancelRestore();
             wantWide = true;
             rememberForeground(s, now);
@@ -229,9 +252,12 @@ class LayoutPolicy {
             rememberForeground(s, now);
             return Action::Idle;
         }
-        if (wake.pending && !wake.delayed) return expand();
+        // A camera can temporarily displace a fixed full window. Return to
+        // the selected size as soon as the host permits it, without a hold.
+        if ((fixedSize && fullWidthGear(s.gear)) || (wake.pending && !wake.delayed)) return expand();
         if (!rightOpened) {
             rightOpened = true;
+            driverRestore = s.driverAlert();
             lastForeground = now;
             deadline = s.needsCluster() ? 0 : now + restoreTimeoutMs;
         }
@@ -246,9 +272,19 @@ class LayoutPolicy {
 public:
     Layout savedLayout() const { return saved; }
     bool fullRequestPending() const { return legacyFullRequested.has_value(); }
+    bool sizeFixed() const { return fixedSize; }
 
-    void configureRestore(bool enabled, unsigned seconds) {
+    // Keep a manual expansion only for the uninterrupted lifetime of each
+    // warning. Observe clears both on signal delivery and on the fallback poll.
+    driver_alerts::Mask observeWarnings(driver_alerts::Mask current) {
+        manualWarnings &= current;
+        return unhandledWarnings(current);
+    }
+
+    void configureRestore(bool enabled, unsigned seconds, bool fixed = false) {
         autoRestore = enabled;
+        if (fixed != fixedSize) manualWarnings = 0;
+        fixedSize = fixed;
         rightWindowMs = 1000LL * seconds;
         if (!enabled && wake.pending) cancelRestore();
     }
@@ -271,7 +307,7 @@ public:
     // actually requires the right-hand view (camera, warning or shift).
     bool keepFullSurface(const WindowState &s) const {
         return wantWide && restore == Layout::Off && !camera && !reversing &&
-               !s.needsCluster() && !s.otherApp && fullWidthGear(s.gear) &&
+               !unhandledWarnings(s.warnings) && !s.otherApp && fullWidthGear(s.gear) &&
                !s.presented && (!s.active || !s.settled || !s.allowed || s.covered);
     }
 
@@ -280,10 +316,11 @@ public:
         cancelRestore();
     }
 
-    unsigned flags(const WindowState &s, ExpandBlock *why = nullptr) const {
+    unsigned flags(const WindowState &s, ExpandBlock *why = nullptr, bool wideVideo = false) const {
         unsigned result = ALLPLAY_CONTROLS;
-        if (s.wide) result |= ALLPLAY_WIDE;
-        if (canExpand(s, why)) result |= ALLPLAY_CAN_EXPAND;
+        if (wideVideo && keepFullSurface(s)) result |= ALLPLAY_KEEP_WIDE_VIDEO;
+        else if (s.wide) result |= ALLPLAY_WIDE;
+        if (canRequestExpand(s, why)) result |= ALLPLAY_CAN_EXPAND;
         return result;
     }
 
@@ -299,14 +336,17 @@ public:
         if (!reversing) resetTimers(now);
     }
 
-    Action update(const WindowState &s, unsigned request, long long now) {
+    Action update(WindowState s, unsigned request, long long now) {
         if (s.screen == ScreenState::Inactive) {
             resumeLayout(saved);
             return Action::Idle;
         }
         if (legacyFullRequested && (request == ALLPLAY_SHRINK || s.presented || s.wide ||
-            now - *legacyFullRequested >= restoreTimeoutMs || !canExpand(s)))
+            now - *legacyFullRequested >= restoreTimeoutMs || !canRequestExpand(s) ||
+            unhandledWarnings(s.warnings))) {
             legacyFullRequested.reset();
+            manualWarnings = 0;
+        }
         if (wake.pending) {
             if (wake.readySince < 0 && s.screen == ScreenState::Ready) wake.readySince = now;
             if (camera || reversing || s.gear == Gear::Drive) wake.delayed = true;
@@ -316,7 +356,8 @@ public:
         }
         if (s.otherApp) {
             cancelRestore();
-            wantWide = false;
+            // Never select over another app. Keep the size for a manual reopen.
+            wantWide = fixedSize && saved == Layout::Full;
         }
         // Reverse gear and the camera popup may arrive in either order.
         const bool mustHide = s.gear == Gear::Reverse;
@@ -327,7 +368,7 @@ public:
             reversing = false;
             if (!camera) resetTimers(now);
         }
-        if (!fullWidthGear(s.gear)) wantWide = false;
+        if (!fixedSize && !fullWidthGear(s.gear)) wantWide = false;
         if (camera || reversing) {
             if (restore != Layout::Off && s.active && now >= retry) {
                 retry = now + 1000;
@@ -346,12 +387,17 @@ public:
         }
         // Driver alerts and parking assistance share one uninterrupted
         // hold. Turn cameras stay above the app at either width.
+        s.warnings = observeWarnings(s.warnings);
         if (s.needsCluster()) {
             if (wake.pending) {
                 wake.delayed = true;
                 deadline = 0;
             }
-            if (s.active && (s.wide || s.presented || wantWide)) {
+            // The controller can detach the full surface before update()
+            // sees the alert. Only inherit a recently confirmed full window.
+            const bool recentFull = s.driverAlert() && lastWide &&
+                                    now - lastForeground <= foregroundGraceMs;
+            if ((s.active && (s.wide || s.presented || wantWide)) || recentFull) {
                 if (restore == Layout::Off) {
                     restore = Layout::Full;
                     resetTimers(now);
@@ -360,12 +406,18 @@ public:
                 }
                 wantWide = false;
             }
-            if (restore == Layout::Full) rightSince = -1;
+            if (restore == Layout::Full) {
+                rightSince = -1;
+                if (rightOpened) {
+                    if (s.driverAlert()) driverRestore = true;
+                    deadline = 0;
+                }
+            }
             if (s.active && (s.wide || s.presented)) return Action::Shrink;
         }
 
         // Give the camera a chance to appear even on a direct P → D shift.
-        if (restore == Layout::Off && lastPark &&
+        if (!fixedSize && restore == Layout::Off && lastPark &&
             (lastWide || wantWide) && now - lastForeground <= foregroundGraceMs &&
             (s.gear == Gear::Drive || s.gear == Gear::Neutral))
             interrupted(s, now);
@@ -373,15 +425,18 @@ public:
             rememberForeground(s, now);
             // Remember confirmed presentation or the first normal opening.
             // Temporary returns to the right window must not replace Full.
-            if (s.presented && s.wide) saved = Layout::Full;
-            else if (saved == Layout::Off && !s.wide && canShowRight(s)) saved = Layout::Right;
+            if (s.presented && s.wide) {
+                saved = Layout::Full;
+                if (fixedSize) wantWide = true;
+            } else if (saved == Layout::Off && !s.wide && canShowRight(s)) saved = Layout::Right;
         }
         if (s.active && s.wide && !fullWidthGear(s.gear)) return shrink(now);
-        // Some hosts expose the toolbar before the right window has
-        // settled. Only defer timing, never a failed permission check.
+        // A tap takes priority over the automatic restore countdown.
+        // Wait for QtCar to give the right window back before presenting.
         if ((request == ALLPLAY_EXPAND || legacyFullRequested) && !s.presented &&
-            !s.wide && !s.otherApp && canExpand(s)) {
-            if (s.settled) return expand();
+            !s.wide && !s.otherApp && canRequestExpand(s)) {
+            if (request == ALLPLAY_EXPAND) manualWarnings |= s.warnings;
+            if (s.settled && canExpand(s)) return expand();
             if (request == ALLPLAY_EXPAND) legacyFullRequested = now;
             return Action::Idle;
         }
@@ -390,7 +445,7 @@ public:
             if (s.wide) {
                 // The host can restore its own maximized window. Release
                 // it first so QtCar brings back the cluster and status row.
-                wantWide = true;
+                if (!fixedSize || saved != Layout::Right) wantWide = true;
                 return shrink(now);
             }
             if (wantWide) return Action::Present;

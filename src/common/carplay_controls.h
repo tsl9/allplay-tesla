@@ -53,7 +53,7 @@ static inline CarplayDecoder carplay_raw_decoder(uint32_t tag) {
     }
 }
 
-// Optional native pipe timing, negotiated by supervisor, viewer and receiver.
+// Optional native pipe timing, negotiated by the viewer and receiver.
 #define CARPLAY_TIMED_FRAME (1u << 31)
 #define CARPLAY_FRESH_FRAME (1u << 30)
 // Static pages have no arrival timestamp. Reserve one otherwise unused

@@ -1,7 +1,31 @@
 #include "qtcar_window.h"
-#include <QtCore/QObject>
+#include <QtCore/QCoreApplication>
 
 namespace allplay {
+QObject *findClusterNotifications(QObject *center) {
+    // ClusterCriticalNotifications is a separate stack derived from this one.
+    for (auto *view : center->findChildren<ClusterNotifications *>()) {
+        auto *object = reinterpret_cast<QObject *>(view);
+        if (object->metaObject() == &ClusterNotifications::staticMetaObject) return object;
+    }
+    return nullptr;
+}
+
+bool hasCollisionNotification(QObject *notifications) {
+    if (!notifications || notifications->metaObject() != &ClusterNotifications::staticMetaObject)
+        return false;
+    // The visualization has a separate FCW notification. Match the native
+    // key including style and id. Other warnings can share the same icon.
+    constexpr auto icon = AlertIcon(0x12);
+    auto *stack = reinterpret_cast<ClusterNotifications *>(notifications);
+    const auto entries = stack->findNotifications(icon);
+    if (entries.isEmpty()) return false;
+    const auto title = QCoreApplication::translate("ClusterNotificationsController",
+                                                   "Forward Collision Warning");
+    return entries.contains(ClusterNotifications::toNotificationString(
+        title, QString(), icon, ClusterNotifications::NotificationStyle(0), QString()));
+}
+
 bool placeBelowBlindSpot(DisplayView *center, DisplayView *content) {
     if (!center || !content) return false;
     auto *popups = center->getSubViewByUIMarkupName(QString::fromLatin1("popups"), false);

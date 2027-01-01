@@ -1,197 +1,264 @@
 #!/bin/sh
-# Restart only the native QtCar receiver-only supervisor, with the PipeWire client
-# environment inherited by each replacement source. No global group changes.
+# Install or upgrade one foreground runit service, including its media workers.
 set -eu
-# timeout/nohup use the exported environment rather than the shell's lookup
-# path; make sure /sbin (chpst) is explicitly present.
 PATH=/sbin:/usr/sbin:/bin:/usr/bin${PATH:+:$PATH}
 export PATH
 base=/tmp/allplay-tesla
-cd "$base/bin"
 [ "$(id -u)" = 0 ] || exit 1
 
-# Publish a fresh, private log before the USB worker starts. Keep tee on its
-# original inode even if another restart replaces the public path.
-publish_log() {
-    fd=/proc/self/fd/3
-    [ -d /proc/self/fd ] || fd=/dev/fd/3
-    mv -f "$dir/log" "$log" || return 1
-    # Drain the pipe even if tee cannot write the log. The reader owns cleanup,
-    # so an inherited descriptor can never hold up script exit.
-    (tee -a "$fd" || cat; rm -r "$dir") <"$dir/output" &
-}
-start_log() {
-    log=$base/restart_media.log
-    [ ! -d "$log" ] && [ ! -L "$log" ] && command -v tee >/dev/null || return 0
-    dir=$(mktemp -d "$base/.restart_media.XXXXXX" 2>/dev/null) || return 0
-    if (umask 077; : >"$dir/log") && mkfifo "$dir/output" &&
-        publish_log 3>>"$dir/log"; then
-        exec >"$dir/output" 2>&1
-        trap 'status=$?; echo "restart_media exit=$status"; exit "$status"' EXIT
-    else
-        rm -r "$dir" || :
-    fi
-}
-start_log
-# Keep diagnostics available even when the rest of the release cannot start.
-echo "Starting AllPlay USB diagnostics"
-./allplay-usb --background || echo "WARNING: USB diagnostics failed to start" >&2
+# Only the observer uses the SSH terminal. The restart owns a separate session
+# and writes directly to a regular file, even after the observer disappears.
+case ${1-} in
+    --restart-log="$base"/.restart_media.??????)
+        tmp=${1#--restart-log=}
+        shift
+        ;;
+    *)
+        tmp=$(mktemp "$base/.restart_media.XXXXXX")
+        exec 3<"$tmp"
+        # Serialize upgrades without holding the lock for the service lifetime.
+        setsid -f -w flock -n -o -E 75 "$base" /bin/sh "$0" "--restart-log=$tmp" "$@" \
+            </dev/null >>"$tmp" 2>&1 3<&- &
+        observer=$!
+        while command kill -0 "$observer" 2>/dev/null; do
+            cat <&3 || break
+            sleep 0.1
+        done
+        rc=0
+        wait "$observer" || rc=$?
+        cat <&3 || :
+        rm -f "$tmp"
+        if [ "$rc" = 75 ]; then echo "AllPlay restart already in progress" >&2; fi
+        exit "$rc"
+        ;;
+esac
 
-# Restore the PPID-1 whitelist in the factory runmode helper. The helper kills
-# every PPID-1 process it does not recognize at runlevel changes; after a
-# reboot its in-memory bind mount is gone, so patch orphaned_pids() here on
-# every deployment. Optional arguments are extra process names as shown by ps comm.
-patch_runmode_helper() (
-    LC_ALL=C
-    filter='($2 !~ /^(allplay-rootd|carplay-supervi|carplay-view|carplay-allplay)$/)'
-    for name in "$@"; do
-        case "$name" in
-            ''|*[!A-Za-z0-9_.+-]*)
-                printf 'Invalid whitelist process name: %s\n' "$name" >&2
-                exit 2 ;;
-        esac
-        filter="$filter && \$2 != \"$name\""
-    done
-    extended="$filter"' && $2 != "'
-    filter="$filter"' {print $1; found=1} END {exit !found}'
-
-    helper=${ALLPLAY_RUNMODE_HELPER:-/sbin/runmode_helper}
-    [ -f "$helper" ] || {
-        echo "WARNING: $helper missing; PPID-1 whitelist not applied" >&2
-        return 0
-    }
-    # An existing installation can have additional local exceptions. An
-    # update that already has every requested entry must leave them intact.
-    if grep -Fq -e "$filter" -e "$extended" "$helper"; then
-        echo "runmode_helper: AllPlay whitelist already present"
-        return 0
-    fi
-    # The current helper may still be bound to a previous temporary file.
-    tmp=$(mktemp /tmp/runmode_helper.XXXXXX) || return 0
-    trap 'rm -f "$tmp"' EXIT
-    awk -v filter="$filter" '
-        /^orphaned_pids \(\)/ {
-            print
-            print "{ "
-            print "    ps --ppid 1 -o pid=,comm= | grep -v runsvdir | awk \047" filter "\047"
-            print "}"
-            skip = 1
-            next
-        }
-        skip && /^}/ { skip = 0; next }
-        skip { next }
-        { print }
-    ' "$helper" > "$tmp" || return 0
-    if ! grep -Fq "$filter" "$tmp"; then
-        echo "WARNING: could not patch orphaned_pids() in $helper" >&2
-        return 0
-    fi
-    chmod 755 "$tmp"
-    if mountpoint -q "$helper" 2>/dev/null; then
-        cat "$tmp" > "$helper" || {
-            echo "WARNING: could not update $helper" >&2
-            return 0
-        }
-    else
-        mount --bind "$tmp" "$helper" || {
-            echo "WARNING: could not bind-mount $helper" >&2
-            return 0
-        }
-    fi
-    echo "runmode_helper: installed AllPlay whitelist in orphaned_pids()"
-)
-# The USB task is already running even when media preflight fails.
-patch_runmode_helper allplay-usb "$@"
-
-for program in carplay-allplay carplay-view carplay-supervisor allplay-rootd; do
-    [ -x "./$program" ] || { echo "Missing or non-executable $program" >&2; exit 1; }
-done
-# A release copied or extracted on a build host can carry that host's uid.
-# Rootd copies this tree into the AppBox overlay and expects it root-owned,
-# while the receiver runs as tesla and creates its state in phone-state/.
-chown -R 0:0 "$base"
-state_dir=$base/phone-state
-mkdir -p "$state_dir"
-chown -R tesla:tesla "$state_dir"
-chmod 700 "$state_dir"
-export PIPEWIRE_RUNTIME_DIR=/var/run/pipewire PIPEWIRE_CONFIG_NAME=client.conf
+log=$base/restart_media.log
+if [ -d "$log" ] || [ -L "$log" ] || ! mv -f "$tmp" "$log"; then
+    rm -f "$tmp"
+fi
+trap 'status=$?; echo "restart_media exit=$status"; exit "$status"' EXIT
+runtime=/run/allplay-tesla
+service=$runtime/sv/allplay
+state=/run/service/allplay
+rsv=/run/runit/runsvdir
+modes=/etc/sv/run-modes
+helper=/sbin/runmode_helper
+mountinfo=/proc/self/mountinfo
+programs="allplay-usb allplay-rootd carplay-allplay carplay-view"
 user=tesla:tesla:pipewire:audio
-# Verify access before interrupting an existing session.
-timeout 4 /sbin/chpst -u "$user" /usr/bin/pw-cli ls Node | grep -F 'node.name = "mediaserver"' >/dev/null ||
-    { echo "No accessible PipeWire mediaserver sink" >&2; exit 1; }
-timeout 4 /sbin/chpst -u "$user" /usr/bin/audioctl stream-dump | grep -qx 'ok' ||
-    { echo "Cannot read native audiod stream state" >&2; exit 1; }
 
-# Root-only settings backend: Bluetooth advertising and the car hotspot.
-# carplay-view (tesla) sends to /run/allplay-rootd.sock.  It is deliberately
-# left running after this script exits, so add its comm to the PPID-1 cleanup
-# whitelist used by runmode_helper.
-rootd_pid=$(pgrep -x allplay-rootd 2>/dev/null | head -1 || :)
-if [ -n "$rootd_pid" ]; then
-    [ "$(readlink "/proc/$rootd_pid/exe")" = "$base/bin/allplay-rootd" ] || exit 1
-    kill -TERM "$rootd_pid"
-    n=0
-    while kill -0 "$rootd_pid" 2>/dev/null; do
-        n=$((n+1))
-        [ "$n" -lt 50 ] || { echo "allplay-rootd did not exit" >&2; exit 1; }
-        sleep 0.1
+fail() { echo "$*" >&2; exit 1; }
+[ "$#" = 0 ] || fail "Usage: restart_media.sh"
+[ -d "$rsv/current" ] && [ -d "$modes" ] && command -v sv >/dev/null &&
+    pgrep -x runsvdir >/dev/null || fail "System runit is unavailable"
+case ${ALLPLAY_BT_ADAPTER:-auto} in auto|front|rear) ;; *) fail "Invalid ALLPLAY_BT_ADAPTER" ;; esac
+case ${ALLPLAY_MIC-on} in on|off) ;; *) fail "Invalid ALLPLAY_MIC" ;; esac
+case ${ALLPLAY_PACING-on} in on|off) ;; *) fail "Invalid ALLPLAY_PACING" ;; esac
+
+allow_exec() {
+    if [ -x /usr/bin/xpin ] && [ -e /sys/kernel/security/xpin/control ]; then
+        /usr/bin/xpin exceptions add -i "$1" || :
+    fi
+}
+
+# Keep the original mode contents (including services registered by others).
+# Build the shadow first. Replace only runtime links, never the firmware tree.
+link_mode() {
+    [ -L "$rsv/$1" ] || fail "Expected a runit symlink: $1"
+    ln -s "$runtime/run-modes/$2" "$rsv/.allplay.$$.link"
+    mv -Tf "$rsv/.allplay.$$.link" "$rsv/$1"
+}
+
+# Match the system services: sv opens its control FIFOs under /run/service.
+# Keep the live runsv lock and FIFOs if an earlier registration timed out.
+prepare_supervise() {
+    src=$service/supervise
+    dest=$state/supervise
+    [ ! -L "$state" ] && [ ! -L "$dest" ] || fail "Unexpected allplay state link"
+    mkdir -p "$state"
+    if [ -L "$src" ]; then
+        [ "$(readlink "$src")" = "$dest" ] || fail "Unexpected allplay supervise link"
+    elif [ -e "$src" ]; then
+        [ -d "$src" ] && [ ! -e "$dest" ] || fail "Conflicting allplay supervise directories"
+        mv -T "$src" "$dest"
+    fi
+    mkdir -p "$dest"
+    if [ ! -L "$src" ]; then ln -s "$dest" "$src"; fi
+}
+
+register_service() {
+    mkdir -p "$runtime/run-modes"
+    current=$(readlink -f "$rsv/current")
+    default=$(readlink -f "$rsv/default")
+    current_mode=
+    default_mode=
+    for dir in "$modes"/*; do
+        [ -d "$dir" ] || continue
+        mode=${dir##*/}
+        [ -L "$rsv/$mode" ] || fail "Missing runit mode link: $mode"
+        src=$(readlink -f "$rsv/$mode")
+        [ -d "$src" ] || fail "Missing runit mode: $mode"
+        [ "$src" != "$current" ] || current_mode=$mode
+        [ "$src" != "$default" ] || default_mode=$mode
+        dest=$runtime/run-modes/$mode
+        if [ -e "$src/allplay" ] || [ -L "$src/allplay" ]; then
+            [ "$(readlink "$src/allplay")" = "$service" ] ||
+                fail "Conflicting allplay service in $mode"
+        fi
+        if [ "$src" != "$dest" ]; then
+            stage=$(mktemp -d "$runtime/run-modes/.stage.XXXXXX")
+            cp -a "$src/." "$stage/"
+            ln -sfn "$service" "$stage/allplay"
+            if [ -d "$dest" ]; then
+                mv -T "$dest" "$stage.old"
+            fi
+            mv -T "$stage" "$dest"
+        elif [ ! -L "$dest/allplay" ]; then
+            ln -s "$service" "$dest/allplay"
+        fi
     done
+    [ -n "$current_mode" ] && [ -n "$default_mode" ] || fail "Unknown runit mode"
+    [ "$(readlink -f "$rsv/current")" = "$current" ] || fail "Run mode changed during setup"
+    for dir in "$modes"/*; do
+        [ -d "$dir" ] || continue
+        mode=${dir##*/}
+        if [ "$(readlink -f "$rsv/$mode")" != "$runtime/run-modes/$mode" ]; then
+            link_mode "$mode" "$mode"
+        fi
+    done
+    link_mode default "$default_mode"
+    link_mode current "$current_mode"
+}
+
+exe_matches() {
+    case "$(readlink "/proc/$1/exe" 2>/dev/null)" in
+        "$base/bin/$2"|"$base/bin/$2 (deleted)") return 0 ;;
+    esac
+    return 1
+}
+
+# One-time migration from packages predating runit. Only the three verified
+# former top-level processes are eligible; the old parent owns both workers.
+retire_legacy() {
+    legacy=
+    for name in carplay-supervisor allplay-rootd allplay-usb; do
+        comm=$name
+        [ "$name" != carplay-supervisor ] || comm=carplay-supervi
+        for pid in $(pgrep -P 1 -x "$comm" || :); do
+            exe_matches "$pid" "$name" || fail "Unrecognized legacy $name pid=$pid"
+            legacy="$legacy $pid"
+        done
+    done
+    [ -n "$legacy" ] || return 0
+    echo "Migrating previous AllPlay deployment to runit"
+    kill -TERM $legacy || :
+    for pid in $legacy; do
+        n=0
+        while kill -0 "$pid" 2>/dev/null; do
+            n=$((n + 1))
+            [ "$n" -lt 300 ] || fail "Previous AllPlay deployment did not stop"
+            sleep 0.1
+        done
+    done
+}
+
+# Drop all bind layers on the helper once runit has taken over. The factory
+# file stays on the read-only root filesystem and needs no replacement.
+restore_runmode_helper() {
+    layers=$(awk -v path="$helper" '$5 == path {n++} END {print n+0}' "$mountinfo")
+    [ "$layers" -gt 0 ] || return 0
+    while [ "$layers" -gt 0 ]; do
+        umount "$helper" || fail "Cannot unmount $helper"
+        layers=$((layers - 1))
+    done
+    [ -x "$helper" ] || fail "Missing factory $helper"
+    echo "Restored factory $helper"
+}
+
+# A first install with broken media dependencies can still export diagnostics.
+# An existing service stays completely untouched on a failed preflight.
+preflight() {
+    for program in $programs; do
+        [ -x "$base/bin/$program" ] || { echo "Missing or non-executable $program" >&2; return 1; }
+    done
+    [ -r "$base/apps/AllPlayView/libAllPlayView.so" ] ||
+        { echo "Missing AllPlayView plugin" >&2; return 1; }
+    export PIPEWIRE_RUNTIME_DIR=/var/run/pipewire PIPEWIRE_CONFIG_NAME=client.conf
+    timeout 4 /sbin/chpst -u "$user" /usr/bin/pw-cli ls Node | grep -F 'node.name = "mediaserver"' >/dev/null ||
+        { echo "No accessible PipeWire mediaserver sink" >&2; return 1; }
+    timeout 4 /sbin/chpst -u "$user" /usr/bin/audioctl stream-dump | grep -qx 'ok' ||
+        { echo "Cannot read native audiod stream state" >&2; return 1; }
+}
+
+diagnostics=0
+if ! preflight; then
+    [ ! -e "$service/run" ] && [ -x "$base/bin/allplay-usb" ] || exit 1
+    if pgrep -x allplay-usb >/dev/null; then exit 1; fi
+    diagnostics=1
 fi
-rm -f /run/allplay-rootd.sock
-nohup ./allplay-rootd >>"$base/rootd.log" 2>&1 </dev/null &
-rootd=$!
-echo "$rootd" >"$base/rootd.pid"
+
+mkdir -p "$service"
+chmod 755 "$runtime" "$runtime/sv" "$service"
+if [ ! -e "$service/run" ]; then : > "$service/down"; fi
+{
+    echo '#!/bin/sh'
+    echo 'set -eu'
+    echo 'PATH=/sbin:/usr/sbin:/bin:/usr/bin; export PATH'
+    echo "cd $base/bin"
+    if [ "$diagnostics" = 1 ]; then
+        echo 'exec ./allplay-usb </dev/null >>/run/allplay-usb.log 2>&1'
+    else
+        echo "export ALLPLAY_BT_ADAPTER=${ALLPLAY_BT_ADAPTER:-auto} ALLPLAY_MIC=${ALLPLAY_MIC-on} ALLPLAY_PACING=${ALLPLAY_PACING-on}"
+        echo 'exec ./allplay-rootd --service </dev/null >>../rootd.log 2>&1'
+    fi
+} > "$service/run.new"
+chmod 755 "$service/run.new"
+allow_exec "$service/run.new"
+for program in $programs; do
+    if [ -x "$base/bin/$program" ]; then allow_exec "$base/bin/$program"; fi
+done
+prepare_supervise
+register_service
+# runsvdir scans /service asynchronously. A stale supervise/ directory
+# alone does not prove that a live runsv owns this service.
 n=0
-while [ "$n" -lt 50 ] && kill -0 "$rootd" 2>/dev/null; do
-    [ -S /run/allplay-rootd.sock ] && break
+until status=$(sv status "$service" 2>&1); do
+    n=$((n+1))
+    [ "$n" -lt 120 ] || fail "Cannot query allplay with sv: $status"
+    sleep 0.1
+done
+if [ "$diagnostics" = 0 ]; then retire_legacy; fi
+sv -w 35 stop "$service"
+if [ "$diagnostics" = 0 ]; then
+    mkdir -p "$base/phone-state"
+    chown -R 0:0 "$base"
+    chown -R tesla:tesla "$base/phone-state"
+    chmod 700 "$base/phone-state"
+fi
+mv -f "$service/run.new" "$service/run"
+rm -f "$service/down"
+sv -w 10 start "$service"
+[ "$diagnostics" = 0 ] || fail "Only AllPlay USB diagnostics started"
+
+# The service publishes its own PIDs after the first complete frame. Verify
+# the runsv generation and child relationships without reading across UIDs.
+n=0
+while [ "$n" -lt 150 ]; do
     sleep 0.1
     n=$((n+1))
+    [ -s "$runtime/ready" ] && read -r rootd usb rx view <"$runtime/ready" || continue
+    [ "$rootd" = "$(cat "$service/supervise/pid")" ] || continue
+    [ "$(cat "/proc/$rootd/comm" 2>/dev/null)" = allplay-rootd ] || continue
+    [ -S /run/allplay-rootd.sock ] || continue
+    [ "$usb" = "$(pgrep -P "$rootd" -x allplay-usb)" ] || continue
+    [ "$rx" = "$(pgrep -P "$rootd" -x carplay-allplay)" ] || continue
+    [ "$view" = "$(pgrep -P "$rootd" -x carplay-view)" ] || continue
+    cmp -s "$base/apps/AllPlayView/libAllPlayView.so" /usr/tesla/UI/apps/AllPlayView/libAllPlayView.so || continue
+    ss -ltn | grep -q ':7000 ' || continue
+    sv restart qtcar
+    restore_runmode_helper
+    echo "AllPlay service=allplay rootd=$rootd usb=$usb source=$rx view=$view"
+    exit 0
 done
-[ -S /run/allplay-rootd.sock ] ||
-    { echo "allplay-rootd failed. See $base/rootd.log" >&2; exit 1; }
-echo "AllPlay rootd=$rootd"
-
-old=$(pgrep -x carplay-allplay || :)
-if [ -n "$old" ]; then
-    [ "$(readlink "/proc/$old/exe")" = "$base/bin/carplay-allplay" ] || exit 1
-    parent=$(awk '/^PPid:/{print $2}' "/proc/$old/status")
-    [ "$(readlink "/proc/$parent/exe")" = "$base/bin/carplay-supervisor" ] || exit 1
-    [ "$(tr '\000' ' ' <"/proc/$parent/cmdline")" = './carplay-supervisor --allplay --qtcar-native ' ] || exit 1
-    kill -TERM "$parent"
-    n=0
-    while kill -0 "$parent" 2>/dev/null; do
-        n=$((n+1))
-        [ "$n" -lt 60 ] || { echo "Supervisor did not exit" >&2; exit 1; }
-        sleep 0.1
-    done
-fi
-# A supervisor between workers still owns the slot. Never create two.
-for pid in $(pgrep -x carplay-supervi || :); do
-    if [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$base/bin/carplay-supervisor" ]; then
-        echo "AllPlay supervisor already running" >&2
-        exit 1
-    fi
-done
-nohup /sbin/chpst -u "$user" /usr/bin/env -i PATH=/bin:/sbin:/usr/bin:/usr/sbin \
-    HOME=/home/tesla DISPLAY=:0.0 TMPDIR=/tmp PIPEWIRE_RUNTIME_DIR="$PIPEWIRE_RUNTIME_DIR" \
-    PIPEWIRE_CONFIG_NAME="$PIPEWIRE_CONFIG_NAME" ALLPLAY_MIC="${ALLPLAY_MIC-on}" \
-    ALLPLAY_PACING="${ALLPLAY_PACING-on}" \
-    ./carplay-supervisor --allplay --qtcar-native \
-    </dev/null >"$base/workers" 2>>"$base/supervisor.log" &
-supervisor=$!
-echo "$supervisor" >"$base/supervisor.pid"
-n=0
-while [ "$n" -lt 80 ] && kill -0 "$supervisor" 2>/dev/null; do
-    sleep 0.1
-    n=$((n+1))
-    read -r rx view gen <"$base/workers" || continue
-    [ "$rx" -gt 0 ] && [ "$view" -gt 0 ] || continue
-    if [ "$(readlink "/proc/$rx/exe")" = "$base/bin/carplay-allplay" ] &&
-        [ "$(readlink "/proc/$view/exe")" = "$base/bin/carplay-view" ] &&
-        ss -ltn | grep -q ':7000 '; then
-        echo "AllPlay supervisor=$supervisor source=$rx view=$view"
-        exit 0
-    fi
-done
-echo "AllPlay startup failed. See $base/supervisor.log" >&2
-exit 1
+fail "AllPlay startup failed. See $base/rootd.log and $base/media.log"

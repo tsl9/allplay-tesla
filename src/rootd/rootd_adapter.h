@@ -39,12 +39,17 @@ typedef enum { FRONT_FW_UNKNOWN, FRONT_FW_MISMATCH, FRONT_FW_WARM } FrontFirmwar
 // Return the native LMP subversion only for a live, powered front adapter.
 // This value is not the controller's RAM patch ID. Failure clears *lmp.
 bool rootd_adapter_front_info(DBusConnection *bus, const AllplayAdapter *adapter, uint16_t *lmp);
+// Before BlueZ has an Adapter1, only the native stack can confirm health.
+// Returns a diagnostic on failure and clears the unique owner.
+const char *rootd_adapter_front_health(DBusConnection *bus, char owner[256]);
 bool rootd_adapter_front_marker(const AllplayAdapter *adapter);
-// Uncertain identity, missing properties and incomplete inventories are never idle.
-bool rootd_adapter_front_idle(DBusConnection *bus, const AllplayAdapter *adapter);
-// One request to the native front stack, never a BlueZ policy or bond change.
-// The caller must first confirm bluez-tcu and select a specific paired phone.
-bool rootd_adapter_front_reconnect(DBusConnection *bus, const AllplayAdapter *adapter, const char *id);
+// NULL only for an idle, verified controller. Check the native stack on
+// front and the live BlueZ inventory on either seat before a TCU repair.
+const char *rootd_adapter_repair_blocker(DBusConnection *bus, const AllplayAdapter *adapter);
+// Caller confirms bluez-tcu and a warm patch. This operation requires one
+// idle, trusted, bonded iAP phone on both stacks. NULL means accepted.
+const char *rootd_adapter_front_phone_mode(DBusConnection *bus, const AllplayAdapter *adapter,
+                                          const char *id, bool enable, char granted[256]);
 typedef enum { ADAPTER_UUID_FAILED, ADAPTER_UUID_OK, ADAPTER_UUID_BUSY } AdapterUuidResult;
 // Replace the advertised UUID or ensure it is absent. BUSY leaves the
 // controller usable and the caller can retry without re-registering profiles.

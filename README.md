@@ -26,7 +26,7 @@ allplay-tesla 直接运行在车机上，不需要额外的盒子或转接设备
 > [!IMPORTANT]
 >
 > - **车型适配**：目前已适配绝大多数 AMD 车型，**ATOM 车型暂未适配**。
-> - **适用固件**：当前偏移量只适用于 **AMD 车型、CN 构建版、版本号 2026.26.200.11** 的固件。其他固件需要自行寻找并修改偏移量，见[适配其他固件](#适配其他固件)。
+> - **适用固件**：默认配置适用于 **AMD 车型、CN 版 2026.26.200.11**。CN 版 2026.26.300.12 使用 `-DALLPLAY_QTCAR_PROFILE=2026.26.300.12`，配置见 [cmake/2026.26.300.12](cmake/2026.26.300.12/)。其他版本见[适配其他固件](#适配其他固件)。
 > - **root 权限**：运行本项目需要车机的 root 权限。**本项目不提供任何获取 root 的方法**。
 
 ## 功能
@@ -39,15 +39,16 @@ allplay-tesla 直接运行在车机上，不需要额外的盒子或转接设备
 - **车辆信息**：向 iPhone 提供车辆定位、车速、电量和昼夜模式，供地图等应用使用。
 - **驻车视频**：支持 AirPlay 和 DLNA。在 P 挡且车辆静止时，可以通过兼容 App 的投屏菜单选择 AllPlay。
 
-## AI AGENT GUIDE
+## AI 辅助开发与适配
 
-车型众多，即使是同一款车，硬件配置也可能不同，因此无法保证适配所有车辆。
+作者鼓励你用 AI 把 AllPlay 改成自己喜欢的样子，比如调整分屏布局、定制按键操作，或开发你想要的新功能。
 
-本项目提供完整的调试流程和运行日志，非常适合用 AI 定位问题、修复功能。若遇到兼容性问题，请参考 [AI 适配指南](AI_AGENT_GUIDE.md)，在 AI 的辅助下自行完成适配。
+即使是同一款车，硬件配置也可能不同。遇到兼容性问题时，可以参考 [AI 适配指南](AI_AGENT_GUIDE.md)，让 AI 结合运行日志定位问题、完成适配。
 
 ```text
 我给你提供车机 Root Shell 的获取方法：……，严格按照 [AI_AGENT_GUIDE.md](https://github.com/XiaoMiku01/allplay-tesla/blob/main/AI_AGENT_GUIDE.md) 中的步骤，自主完成授权范围内的项目适配、编译、打包、部署与验收。
 ```
+
 ## 使用前准备
 
 | 需要         | 说明                                                  |
@@ -72,6 +73,8 @@ Qt 头文件**必须与车机固件中的 Qt 版本一致**，2026.26.200.11 使
 export QT4_INCLUDE=/path/to/qt4    # 与固件版本一致的 Qt 头文件目录，包含 QtCore/QObject
 ./scripts/build.sh                # 默认输出到 build/release/
 ```
+
+CN 版 2026.26.300.12 在命令后追加 `-DALLPLAY_QTCAR_PROFILE=2026.26.300.12`。
 
 macOS 会自动使用 Docker，首次运行需要联网下载工具链。更多选项见[开发文档](DEVELOPMENT.md)。
 
@@ -104,7 +107,7 @@ cmake --install build/release --prefix dist/allplay-tesla
 /tmp/allplay-tesla/restart_media.sh
 ```
 
-看到以 `AllPlay supervisor=` 开头的一行，就表示启动成功，应用栏里会出现 AllPlay 图标。
+看到以 `AllPlay service=allplay` 开头的一行，就表示启动成功，应用栏里会出现 AllPlay 图标。
 
 程序放在 `/tmp` 里，对系统目录的改动也是临时的。车机重启后会恢复原状，需要重新部署。配对状态也保存在这个目录里，重新部署后可能要重新配对。
 
@@ -140,7 +143,9 @@ cmake --install build/release --prefix dist/allplay-tesla
 
 ### 调整画面
 
-半屏时点「全屏」，全屏时点「收窄」。按钮和「设置」在一起，位于画面左下方或底部中央。
+半屏时点「全屏」，全屏时点「收窄」。按钮和「设置」在一起，位于画面左下方或底部中央。警示期间仍可手动全屏，这会遮住当前提示。默认在下一次警示出现时再次收窄。
+
+在「AllPlay 设置 → 高级功能」开启「固定窗口大小」后，D 挡起步和警示不再改变手选大小。全屏可能遮住原车提示。
 
 打开设置页右上角的「调试信息」，可查看帧率、延迟、视频编码和解码方式。
 
@@ -148,7 +153,7 @@ cmake --install build/release --prefix dist/allplay-tesla
 
 ### 屏蔽 OTA 更新
 
-AllPlay 后台服务每次启动时默认开启，可在「AllPlay 设置 → 高级功能」中关闭。开启后隐藏顶栏的 OTA 下载箭头和闹钟，并屏蔽「立即安装／预约」弹窗。200.11 和 2026.2.11 还会跳过软件页的自动查询，隐藏已下载、未预约的普通更新。后台仍可能收到更新，已有预约不取消。屏蔽 OTA 可能影响车辆安全更新。
+AllPlay 后台服务每次启动时默认开启，可在「AllPlay 设置 → 高级功能」中关闭。开启后隐藏顶栏的 OTA 下载箭头和闹钟，并屏蔽「立即安装／预约」弹窗。200.11 和 2026.2.11 还会跳过软件页的自动查询，隐藏已下载、未预约的普通更新。同时会拦截云端的 `PROC_ICE_X_REBOOT` 重启任务，任务直接以退出码 0 结束，不会调用 `RebootCid`。关闭后恢复原任务并重启 odin-engine。后台仍可能收到更新，已有预约不取消。屏蔽 OTA 可能影响车辆安全更新。
 
 ### 解除服务模式地理围栏
 
@@ -158,11 +163,11 @@ AllPlay 后台服务每次启动时默认开启，可在「AllPlay 设置 → �
 
 **应用栏里没有 AllPlay 图标**
 
-先确认车机是 AMD 车型，固件是 CN 构建版 2026.26.200.11，再查看 `/tmp/allplay-tesla/rootd.log`。
+先确认车机是 AMD 车型，固件是 CN 构建版 2026.26.200.11 或 2026.26.300.12，再查看 `/tmp/allplay-tesla/rootd.log`。
 
 **启动脚本报错或没有画面**
 
-查看 `/tmp/allplay-tesla/supervisor.log`。
+查看 `/tmp/allplay-tesla/` 下的 `restart_media.log`、`rootd.log` 和 `media.log`。
 
 **搜索不到 iPhone**
 
@@ -174,15 +179,13 @@ AllPlay 后台服务每次启动时默认开启，可在「AllPlay 设置 → �
 
 **怎样更新**
 
-首次升级到使用 `--qtcar-native` 的版本前，先确认旧版 supervisor 已退出。启动脚本会严格核对命令行，无法接管使用旧参数的进程。
-
 把新版的整个目录覆盖到车机上，再运行一次 `restart_media.sh`。各个程序需要配套，不要只替换其中一个。
 
 ## 适配其他固件
 
 可在 [Issue #1](https://github.com/XiaoMiku01/allplay-tesla/issues/1) 中查找或分享各版本固件的偏移量和 Build ID。
 
-本项目依赖固件内部的对象布局和函数地址，这些数值随固件变化。仓库中的数值只对应 AMD 车型 CN 构建版 2026.26.200.11，插件加载时会核对宿主库的 Build ID，不匹配就拒绝创建界面。
+本项目依赖固件内部的对象布局和函数地址，这些数值随固件变化。插件加载时会核对宿主库的 Build ID，不匹配就拒绝创建界面。
 
 要用于其他固件，需要自行寻找并修改 [cmake](cmake/) 目录中的三个文件：
 
@@ -218,6 +221,8 @@ Qt 头文件也要换成与该固件一致的版本。如果不是 4.8.7，编�
 
 ## 致谢与许可
 
-基于 [AllPlay](https://github.com/UnmetDecade/AllPlay)，它的协议实现参照了 [DiPlay](https://github.com/shihabal3amri/DiPlay) 和 xcertplay。完整的来源和第三方声明见 [third_party/AllPlay](third_party/AllPlay/THIRD_PARTY_NOTICES.zh-CN.md)。
+本项目的原创代码已改用更宽松的 [MIT 协议](LICENSE)。只要保留版权和许可声明，你就可以自由使用、修改并以任何形式分发这些代码，包括直接销售或将其集成到商业产品中。
 
-本项目以 [GPL-3.0](LICENSE) 许可发布。
+本项目基于 [AllPlay](https://github.com/UnmetDecade/AllPlay)。包含上游代码的完整程序也可以商用，分发时须遵守 [GPL-3.0](third_party/AllPlay/LICENSE)，按要求提供对应的源代码。
+
+AllPlay 的协议实现参照了 [DiPlay](https://github.com/shihabal3amri/DiPlay) 和 xcertplay。详见[第三方声明](third_party/AllPlay/THIRD_PARTY_NOTICES.zh-CN.md)。

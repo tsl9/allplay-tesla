@@ -201,6 +201,93 @@ struct Reconnect : Bluez {
     }
 };
 
+void timeoutBlock() {
+    Bluez b;
+    auto front = testAdapter;
+    front.role = ADAPTER_FRONT;
+    const char *owner = dbus_bus_get_unique_name(b.bus);
+    std::strcpy(front.owner, owner);
+    rootd_reconnect_start(b.bus, owner, true, &front);
+    auto disconnect = [&](const char *reason, const char *sender) {
+        const char *detail = "mock";
+        auto *m = dbus_message_new_signal(device, deviceInterface, "Disconnected");
+        CHECK(m && dbus_message_set_sender(m, sender));
+        CHECK(dbus_message_append_args(m, DBUS_TYPE_STRING, &reason, DBUS_TYPE_STRING, &detail,
+                                       DBUS_TYPE_INVALID));
+        rootd_reconnect_event(m);
+        dbus_message_unref(m);
+    };
+    auto update = [&](const char *path, const char *key, dbus_bool_t value) {
+        auto *m = dbus_message_new_signal(path, DBUS_INTERFACE_PROPERTIES, "PropertiesChanged");
+        CHECK(m && dbus_message_set_sender(m, owner));
+        DBusMessageIter args, data;
+        dbus_message_iter_init_append(m, &args);
+        CHECK(dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &deviceInterface));
+        CHECK(dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "{sv}", &data));
+        property(data, key, "b", &value);
+        CHECK(dbus_message_iter_close_container(&args, &data));
+        CHECK(dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "s", &data));
+        CHECK(dbus_message_iter_close_container(&args, &data));
+        rootd_reconnect_event(m);
+        dbus_message_unref(m);
+    };
+    FrontBlock event{};
+    auto take = [&] { return rootd_reconnect_take_block(&front, &event); };
+    const char *timeout = "org.bluez.Reason.Timeout";
+    update(device, "Blocked", true);
+    CHECK(!take());
+    disconnect("org.bluez.Reason.Local", owner);
+    update(device, "Blocked", true);
+    CHECK(!take()); // wait for the native logs before attempting classification
+    rootd_reconnect_cancel_block();
+    CHECK(!take());
+    disconnect("org.bluez.Reason.Remote", owner);
+    update(device, "Blocked", true);
+    std::this_thread::sleep_for(1050ms);
+    CHECK(take() && !event.timeout && event.wall_ms > 0 && event.mono_ms > 0);
+    CHECK(!std::strcmp(event.id, "02_00_00_00_00_01") && !take());
+    disconnect("org.bluez.Reason.Unknown", owner);
+    update(device, "Blocked", true);
+    CHECK(!take());
+    disconnect(timeout, ":99.99");
+    update(device, "Blocked", true);
+    CHECK(!take());
+    disconnect(timeout, owner);
+    update(otherPhone, "Blocked", true);
+    CHECK(!take());
+    update(device, "Blocked", true);
+    update(device, "Paired", false);
+    CHECK(!take());
+    disconnect(timeout, owner);
+    update(device, "Blocked", true);
+    update(device, "Blocked", false);
+    CHECK(!take());
+    disconnect(timeout, owner);
+    update(device, "Blocked", true);
+    auto other = front;
+    std::strcpy(other.owner, ":1.4096");
+    CHECK(!rootd_reconnect_take_block(&other, &event));
+    CHECK(!take());
+    disconnect(timeout, owner);
+    disconnect("org.bluez.Reason.Local", owner);
+    update(device, "Blocked", true);
+    CHECK(!take());
+    disconnect(timeout, owner);
+    update(device, "Blocked", true);
+    CHECK(rootd_reconnect_forget("02_00_00_00_00_01", &front));
+    rootd_reconnect_forgotten();
+    CHECK(!take());
+    disconnect(timeout, owner);
+    update(device, "Connected", false);
+    update(device, "Blocked", true);
+    CHECK(take() && event.timeout && !std::strcmp(event.id, "02_00_00_00_00_01"));
+    CHECK(!take());
+    disconnect(timeout, owner);
+    update(device, "Blocked", true);
+    CHECK(!take());
+    rootd_reconnect_stop();
+}
+
 // Drive the dispatcher steps separately so a hotspot switch can land in the
 // middle of a NewConnection callback without depending on thread scheduling.
 void hotspotHandoff(const Fixture &fixture) {
@@ -240,6 +327,7 @@ void hotspotHandoff(const Fixture &fixture) {
     rootd_reconnect_link(device);
     rootd_reconnect_tick();
     check(old, false);
+    CHECK(!rootd_reconnect_blocker());
     CHECK(rootd_reconnect_accept(otherPhone, false));
 
     CHECK(rootd_reconnect_accept(device, false));
@@ -252,6 +340,7 @@ void hotspotHandoff(const Fixture &fixture) {
     rootd_reconnect_tick();
     check(old, false);
     check(fresh, true);
+    CHECK(rootd_reconnect_blocker() && !std::strcmp(rootd_reconnect_blocker(), "iap2-handoff"));
     CHECK(!rootd_reconnect_accept(otherPhone, false));
 
     rootd_iap2_receiver(RX_CONNECTING);
@@ -375,6 +464,7 @@ int main(int argc, char **argv) {
     if (!usePrivateBus(argc, argv)) return 2;
     alarm(45);
     Fixture fixture;
+    timeoutBlock();
     hotspotHandoff(fixture);
     deviceActions(fixture);
     {

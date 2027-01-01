@@ -64,7 +64,26 @@ int main(void) {
     struct stat original;
     assert(lstat(ACTIVE, &original) == 0);
     assert(rootd_front_store_inspect(".") == FRONT_STORE_SYNERGY);
+    FrontStoreWatch watch = {0};
+    assert(rootd_front_store_watch(&watch, ".", true, 1000) && !watch.held);
+    assert(rootd_front_store_watch(&watch, ".", false, 2000) && watch.held);
+    assert(rootd_front_store_watch(&watch, ".", true, 3000) && watch.held);
+    assert(rootd_front_store_watch(&watch, ".", false, 12000) && watch.held);
+    assert(rootd_front_store_watch(&watch, ".", true, 14000) && watch.held);
+    assert(rootd_front_store_watch(&watch, ".", true, 23999) && watch.held);
+    verify_file(PARKED, &original);
+    assert(rootd_front_store_watch(&watch, ".", true, 24000) && !watch.held);
+    verify_file(ACTIVE, &original);
+    assert(rootd_front_store_watch(&watch, ".", false, 26000) && watch.held);
+    assert(rootd_front_store_park(".")); // Direct handover inherits the park.
+    create(ACTIVE, LGIT);
+    assert(!rootd_front_store_release(&watch, ".") && watch.held);
+    verify_file(PARKED, &original);
+    assert(unlink(ACTIVE) == 0);
+    assert(rootd_front_store_release(&watch, ".") && !watch.held);
+    verify_file(ACTIVE, &original);
     assert(rootd_front_store_park("."));
+    assert(rootd_front_store_watch(&watch, ".", false, 27000) && !watch.held);
     assert(access(ACTIVE, F_OK) == -1 && errno == ENOENT);
     verify_file(PARKED, &original);
     // A new invocation must identify a previous park without a process flag.
@@ -91,6 +110,7 @@ int main(void) {
     assert(unlink(ACTIVE) == 0);
 
     create(ACTIVE, LGIT);
+    assert(rootd_front_store_watch(&watch, ".", false, 28000) && !watch.held);
     rejected(FRONT_STORE_LGIT);
     assert(unlink(ACTIVE) == 0);
     create(PARKED, LGIT);

@@ -340,6 +340,15 @@ unsigned rootd_control_pending(void) {
            (atomic_load(&hotspot) >= 0 ? 2u : 0u);
 }
 
+bool rootd_control_phone_pending(void) {
+    pthread_mutex_lock(&device_lock);
+    time_t now = seconds_now();
+    bool pending = (device.id[0] && now < device_expires) ||
+                   (pairing.action != PAIR_NONE && now < pair_expires);
+    pthread_mutex_unlock(&device_lock);
+    return pending;
+}
+
 void rootd_control_stop(void) {
     if (wake < 0) return;
     atomic_store(&stopping, true);

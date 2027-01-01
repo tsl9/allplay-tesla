@@ -288,6 +288,13 @@ void rootd_pairing_start(DBusConnection *connection, const char *owner, const Al
     snprintf(match, sizeof match, "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',"
              "member='PropertiesChanged',path_namespace='%s',arg0='" DEVICE "'", adapter->path);
     dbus_bus_add_match(connection, match, NULL);
+    if (adapter->role == ADAPTER_FRONT && !allplay_native_pairing(adapter)) {
+        snprintf(match, sizeof match, "type='signal',sender='org.bluez',interface='" DEVICE "',"
+                 "member='Disconnected',path_namespace='%s'", adapter->path);
+        dbus_bus_add_match(connection, match, NULL);
+        dbus_bus_add_match(connection, "type='signal',sender='org.bluez',interface='" OBJECTS "',"
+                           "member='InterfacesRemoved'", NULL);
+    }
     if (allplay_native_pairing(adapter)) {
         stack_name = STACK;
         stack_path = "/BluetoothStack";

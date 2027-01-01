@@ -134,6 +134,9 @@ int __wrap_setsockopt(int fd, int level, int op, const void *data, socklen_t siz
 static void expect(FrontFirmware expected, unsigned commands) {
     FrontPatch report;
     assert(rootd_front_probe((DBusConnection *)&mock, &adapter, &report) == expected);
+    assert((report.failure != NULL) == (expected == FRONT_FW_UNKNOWN));
+    if (mock.no_marker) assert(!strcmp(report.failure, "front-marker-mismatch"));
+    if (mock.no_owner || mock.change_marker) assert(!strcmp(report.failure, "controller-changed"));
     if (mock.peer < 0) {
         assert(!commands);
         return;

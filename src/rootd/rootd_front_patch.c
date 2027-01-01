@@ -77,15 +77,18 @@ static int version_reply(int fd, bool qca, uint8_t *reply) {
     return (int)size;
 }
 
-static bool read_chip(int fd, const AllplayAdapter *a, FrontPatch *p) {
+static const char *read_chip(int fd, const AllplayAdapter *a, FrontPatch *p) {
     struct sockaddr_hci addr = {.hci_family = AF_BLUETOOTH, .hci_dev = a->index,
                                 .hci_channel = HCI_CHANNEL_RAW};
-    if (bind(fd, (struct sockaddr *)&addr, sizeof addr) || !same_uart(fd, a)) return false;
+    if (bind(fd, (struct sockaddr *)&addr, sizeof addr)) return "hci-bind-failed";
+    if (!same_uart(fd, a)) return "uart-identity-or-power";
 
     // Verify Qualcomm and the live LMP value before sending the vendor read.
     uint8_t reply[15];
-    if (version_reply(fd, false, reply) != READ_LOCAL_VERSION_RP_SIZE || reply[0] ||
-        bt_get_le16(reply + 5) != 29 || bt_get_le16(reply + 7) != p->lmp) return false;
+    if (version_reply(fd, false, reply) != READ_LOCAL_VERSION_RP_SIZE || reply[0])
+        return "hci-local-version";
+    if (bt_get_le16(reply + 5) != 29) return "not-qualcomm";
+    if (bt_get_le16(reply + 7) != p->lmp) return "native-lmp-changed";
 
     int n = version_reply(fd, true, reply);
     const uint8_t *v;
@@ -94,34 +97,37 @@ static bool read_chip(int fd, const AllplayAdapter *a, FrontPatch *p) {
     else if (n == 14 && !reply[0] && reply[1] == 2)
         v = reply + 2;
     else
-        return false;
+        return "qca-version-reply";
     p->product = bt_get_le32(v);
     p->patch = bt_get_le16(v + 4);
     p->rom = bt_get_le16(v + 6);
     p->soc = bt_get_le32(v + 8);
-    return same_uart(fd, a);
+    return same_uart(fd, a) ? NULL : "uart-changed";
 }
 
-static FrontFirmware classify(const FrontPatch *p) {
-    if (!p->soc || p->soc == UINT32_MAX || !p->patch || p->patch == UINT16_MAX ||
-        p->product != p->expected.product || p->rom != p->expected.rom)
-        return FRONT_FW_UNKNOWN;
-    // The installed image defines the target, independent of release ordering
-    // and any relationship between LMP subversion and the RAM patch ID.
-    return p->patch == p->expected.patch ? FRONT_FW_WARM : FRONT_FW_MISMATCH;
+static const char *probe(DBusConnection *bus, const AllplayAdapter *a, FrontPatch *p) {
+    if (!a || a->role != ADAPTER_FRONT || a->native_bcm) return "unsupported-controller";
+    if (!rootd_adapter_front_marker(a)) return "front-marker-mismatch";
+    if (!(a->direct_qca ? rootd_front_uart_ready(&p->expected) : rootd_front_tcu_ready(&p->expected)))
+        return "transport-or-firmware-unavailable";
+    if (!rootd_adapter_stack_is(a->direct_qca ? "bluez-qca" : "bluez-tcu")) return "stack-changed";
+    if (!rootd_adapter_front_info(bus, a, &p->lmp)) return "front-identity-or-power";
+    int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, BTPROTO_HCI);
+    if (fd < 0) return "hci-socket-failed";
+    const char *error = read_chip(fd, a, p);
+    close(fd);
+    if (error) return error;
+    if (!rootd_adapter_front_marker(a) || rootd_adapter_live(bus, a) != 1) return "controller-changed";
+    if (!p->soc || p->soc == UINT32_MAX || !p->patch || p->patch == UINT16_MAX)
+        return "invalid-chip-version";
+    if (p->product != p->expected.product || p->rom != p->expected.rom) return "firmware-target-mismatch";
+    return NULL;
 }
 
 FrontFirmware rootd_front_probe(DBusConnection *bus, const AllplayAdapter *a, FrontPatch *p) {
     *p = (FrontPatch){0};
-    if (!a || a->role != ADAPTER_FRONT || a->native_bcm || !rootd_adapter_front_marker(a) ||
-        !(a->direct_qca ? rootd_front_uart_ready(&p->expected) : rootd_front_tcu_ready(&p->expected)) ||
-        !rootd_adapter_stack_is(a->direct_qca ? "bluez-qca" : "bluez-tcu") ||
-        !rootd_adapter_front_info(bus, a, &p->lmp)) return FRONT_FW_UNKNOWN;
-    int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, BTPROTO_HCI);
-    if (fd < 0) return FRONT_FW_UNKNOWN;
-    bool ok = read_chip(fd, a, p);
-    close(fd);
-    if (!ok || !rootd_adapter_front_marker(a) || rootd_adapter_live(bus, a) != 1)
-        return FRONT_FW_UNKNOWN;
-    return classify(p);
+    p->failure = probe(bus, a, p);
+    if (p->failure) return FRONT_FW_UNKNOWN;
+    // Only compare the RAM patch with the installed image, never the LMP.
+    return p->patch == p->expected.patch ? FRONT_FW_WARM : FRONT_FW_MISMATCH;
 }

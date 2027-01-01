@@ -253,7 +253,6 @@ Linux x86-64 默认使用本机工具链，macOS 默认使用 Docker。发布版
 build/release/bin/allplay-rootd
 build/release/bin/allplay-usb
 build/release/bin/carplay-allplay
-build/release/bin/carplay-supervisor
 build/release/bin/carplay-view
 build/release/apps/AllPlayView/libAllPlayView.so
 build/release/inject/ptrace_call
@@ -287,7 +286,7 @@ docker run --rm --platform linux/amd64 --network none \
 
 ```text
 dist/allplay-tesla/restart_media.sh
-dist/allplay-tesla/bin/{allplay-rootd,allplay-usb,carplay-allplay,carplay-supervisor,carplay-view}
+dist/allplay-tesla/bin/{allplay-rootd,allplay-usb,carplay-allplay,carplay-view}
 dist/allplay-tesla/apps/AllPlayView/{libAllPlayView.so,app.conf,allplay.png}
 dist/allplay-tesla/inject/{ptrace_call,allplay_sched4.so}
 dist/allplay-tesla/identity/{identity.pk8,certificate.p7b}  # 可选
@@ -317,26 +316,25 @@ ls -l /tmp/allplay-tesla/restart_media.sh \
       /tmp/allplay-tesla/bin/allplay-rootd \
       /tmp/allplay-tesla/inject/allplay_sched4.so
 
-sv restart qtcar
 /tmp/allplay-tesla/restart_media.sh
 
 /tmp/allplay-tesla/bin/allplay-rootd --request hotspot on
 /tmp/allplay-tesla/bin/allplay-rootd --request bluetooth on
 ```
 
-`restart_media.sh` 会启动 `allplay-rootd` 和 supervisor。看到：
+`restart_media.sh` 注册并启动一个 runit 服务 `allplay`。下面的日志表示四个进程已就绪。
 
 ```text
-AllPlay supervisor=<pid> source=<pid> view=<pid>
+AllPlay service=allplay rootd=<pid> usb=<pid> source=<pid> view=<pid>
 ```
 
-只表示服务进程起来了，还要等 rootd 完成对 `sv restart qtcar` 后新 QtCar 的注入和
-输入链路验收。查看：
+随后等待 rootd 完成应用注册和输入链路验收。可用以下命令查看状态。
 
 ```sh
-cat /tmp/allplay-tesla/rootd.pid
+sv status /run/allplay-tesla/sv/allplay
+cat /run/allplay-tesla/ready
 tail -n 50 /tmp/allplay-tesla/rootd.log
-tail -n 30 /tmp/allplay-tesla/supervisor.log
+tail -n 30 /tmp/allplay-tesla/media.log
 ```
 
 预期能看到 `input peers registered ...`、`vehicle inputs two-way link ready`、
@@ -345,33 +343,11 @@ tail -n 30 /tmp/allplay-tesla/supervisor.log
 
 ### 8.2 已有旧部署或旧路径
 
-当前部署目录为 `/tmp/allplay-tesla`。先核对旧进程的实际路径，下文用 `<旧部署目录>` 表示原安装目录。
-
-```sh
-for p in $(pgrep -x allplay-rootd) $(pgrep -x carplay-supervi); do
-    printf '%s ' "$p"
-    readlink /proc/$p/exe
-done
-grep ' /usr/tesla/UI/apps ' /proc/mounts 2>/dev/null || true
-```
-
-- 如果 `readlink` 不是 `/tmp/allplay-tesla/bin/...`，不能直接运行新的
-  `restart_media.sh`：它会检查进程 exe 路径并退出。先停止旧 supervisor 和 rootd。
-- 如果 `/usr/tesla/UI/apps` 仍 bind mount 到 `<旧部署目录>/ui-apps`，
-  或者旧 `/tmp/allplay-tesla/ui-apps` 还在，启动新 rootd 时它不会自动刷新旧的
-  `libAllPlayView.so` 挂载内容。最稳的是**重启车机**，让 `/tmp` 和 bind mount 清空后，
-  再按 8.1 的全新流程部署。
-
-需要在不能重启的情况下迁移时：确认旧 base 路径后，先终止旧
-`<旧部署目录>/supervisor.pid` 和 `rootd.pid` 对应的进程，`sv stop qtcar`，
-确认 `/proc/mounts` 里的旧 `/usr/tesla/UI/apps` bind mount 后 `umount /usr/tesla/UI/apps`，
-再安装 `/tmp/allplay-tesla`，最后 `sv start qtcar` 并执行
-`/tmp/allplay-tesla/restart_media.sh`。不要在旧挂载还在时仅覆盖 `apps/` 文件。
+上传完整包并运行 `/tmp/allplay-tesla/restart_media.sh`。脚本会核对旧版进程归属，并通过单个服务统一管理新实例。若遇到旧路径冲突，先确认原部署来源。重启车机可清空旧临时挂载，然后按 8.1 重新部署完整包。
 
 ### 8.3 部署后的最小验收
 
-- `pgrep -a allplay-rootd`、`pgrep -a carplay-supervi` 的 exe 指向
-  `/tmp/allplay-tesla/bin/...`。
+- `sv status /run/allplay-tesla/sv/allplay` 显示运行中，主进程为 `allplay-rootd --service`，就绪记录中的三个子进程均属于它。
 - `/tmp/allplay-tesla/rootd.log` 出现 `vehicle inputs two-way link ready` 和
   `QtCar factory AppArmor restored and verified`。
 - 设置页中的蓝牙和热点没有红字；首次使用需要在设置页打开两项，必要时上面两条

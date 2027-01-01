@@ -119,3 +119,23 @@ bool rootd_front_store_restore(const char *directory) {
     FrontStore state = transfer(directory, FRONT_STORE_SYNERGY);
     return state == FRONT_STORE_ABSENT || state == FRONT_STORE_SYNERGY;
 }
+
+bool rootd_front_store_release(FrontStoreWatch *w, const char *directory) {
+    if (transfer(directory, FRONT_STORE_SYNERGY) != FRONT_STORE_SYNERGY) return false;
+    *w = (FrontStoreWatch){0};
+    return true;
+}
+
+bool rootd_front_store_watch(FrontStoreWatch *w, const char *directory,
+                             bool present, long long now) {
+    if (!present) {
+        w->present_since = 0;
+        if (w->held || rootd_front_store_inspect(directory) != FRONT_STORE_SYNERGY) return true;
+        w->held = transfer(directory, FRONT_STORE_PARKED) == FRONT_STORE_PARKED;
+        return w->held;
+    }
+    if (!w->held) return true;
+    // An early HCI marker can vanish again during native initialization.
+    if (!w->present_since) w->present_since = now;
+    return now - w->present_since < 10000 || rootd_front_store_release(w, directory);
+}

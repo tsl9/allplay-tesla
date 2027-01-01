@@ -18,6 +18,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/QtCarBuildIds.cmake")
 # Qt symbols are resolved by the host at load time.
 add_library(AllPlayView MODULE carplay_qtcar.cpp layout_controller.cpp staged_update.cpp qtcar_update_checks.cpp
     geofence_filter.cpp qtcar_geofence.cpp
+    qtcar_wifi_resume.cpp ../common/radio_snapshot.c
     qtcar_layers.cpp qtcar_inputs.cpp qtcar_values.cpp steering_controls.cpp
     ../common/vehicle_link.cpp ../common/vehicle_bus.cpp)
 target_include_directories(AllPlayView PRIVATE ../common)

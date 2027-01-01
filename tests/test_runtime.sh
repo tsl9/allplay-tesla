@@ -21,7 +21,7 @@ libs=/firmware/lib:/firmware/usr/lib
 for exe in carplay-allplay test-receiver-touch allplay-loopback fake_phone carplay-supervisor carplay-view allplay-rootd carplay-demo test-allplay-x11; do
     if [ "$mode" = --qtcar ] && [ "$exe" = carplay-demo ]; then continue; fi
     case "$exe" in
-        allplay-rootd|carplay-allplay|carplay-supervisor|carplay-view) binary="$build/bin/$exe" ;;
+        allplay-rootd|carplay-allplay|carplay-view) binary="$build/bin/$exe" ;;
         *) binary="$test_bin/$exe" ;;
     esac
     "$ld" --inhibit-cache --library-path "$libs" --list "$binary" > "$exe.libs"

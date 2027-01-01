@@ -24,7 +24,6 @@ class ExpandTrace {
         case ExpandBlock::GearReverse:   return "gearReverse";
         case ExpandBlock::Covered:       return "covered";
         case ExpandBlock::AppNotAllowed: return "appNotAllowed";
-        case ExpandBlock::NeedsCluster:  return "needsCluster";
         case ExpandBlock::WidthPolicy:   return "fullWidthGear";
         }
         return "unknown";

@@ -64,3 +64,9 @@ int wifi_bcm_channel(char *output, size_t cap) {
     const char *argv[MAX_ARGS] = {"/usr/bin/timeout", "2", "/usr/bin/wl"};
     return execute(argv, 3, (const char *[]){"-i", ROOTD_AP_NAME, "channel", NULL}, output, cap);
 }
+
+int tcu_hostapd_exec(const char *const args[], char *output, size_t cap) {
+    const char *argv[MAX_ARGS] = {"/usr/bin/timeout", "4", "/usr/bin/env", "TCUCTL_TIMEOUT=2",
+                                  "/usr/bin/tcuctl", "hostapd"};
+    return execute(argv, 6, args, output, cap);
+}

@@ -27,6 +27,7 @@ class QtCarTouch {
     Window target = None;
     QSize size;
     unsigned seen = 0;
+    bool expandOnly = false;
 
     void send(int slot, int phase, const QPoint &point) {
         XEvent event{};
@@ -35,7 +36,8 @@ class QtCarTouch {
         message.window = target;
         message.message_type = atom;
         message.format = 32;
-        message.data.l[0] = phase | (slot ? ALLPLAY_SECOND : 0);
+        message.data.l[0] = phase | (slot ? ALLPLAY_SECOND : 0) |
+                            (expandOnly && phase != ALLPLAY_CANCEL ? ALLPLAY_EXPAND_ONLY : 0);
         message.data.l[1] = point.x();
         message.data.l[2] = point.y();
         message.data.l[3] = size.width();
@@ -65,15 +67,17 @@ public:
         seen = 0;
     }
 
-    void update(DisplayView *view, bool pressed) {
+    void update(DisplayView *view, bool pressed, bool restrictToExpand) {
         if (!enabled() || !view) return;
-        if (target && size != view->size()) cancel();
+        if (target && (size != view->size() || (restrictToExpand && !expandOnly))) cancel();
         if (!target) {
             if (!pressed) return;
             // Resolve the viewer again for every gesture after a restart.
             target = XGetSelectionOwner(d, atom);
             if (!target) return;
             size = view->size();
+            // A popup closing mid-gesture must not turn a tap into phone input.
+            expandOnly = restrictToExpand;
         }
 
         // Native IDs need not be consecutive. Keep the surviving contact

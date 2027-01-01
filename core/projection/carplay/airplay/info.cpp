@@ -227,6 +227,7 @@ std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info, const VideoPlaybackO
         {"pk",            str(info.pkHex)},
         {"srcvers",       str(kSourceVersion)},
         {"protovers",     str(kProtoVersion)},
+        {"oemIconVisible",      boolean(false)},
         {"rightHandDrive",      boolean(info.readRightHandDrive && info.readRightHandDrive())},
         {"keepAliveLowPower",   boolean(false)},
         {"keepAliveSendStatsAsBody", boolean(false)},

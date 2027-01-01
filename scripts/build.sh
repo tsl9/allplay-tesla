@@ -13,7 +13,7 @@ match the Qt in the vehicle firmware: 4.8.7, or -DALLPLAY_QT_VERSION=4.x.y.
 Run scripts/build-ffmpeg.sh once before a target build.
 Use -DALLPLAY_USE_SYSTEM_MEDIA=ON only for a host test build.
 Linux x86_64 uses the native toolchain by default. Other hosts use Docker.
---no-plugin builds the five executables only, without Qt.
+--no-plugin builds the four executables only, without Qt.
 --test also builds test helpers and runs CTest.
 Output defaults to build/release, build/tests, build/no-plugin or
 build/tests-no-plugin. --build-dir NAME selects build/NAME.

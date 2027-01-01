@@ -63,6 +63,7 @@ if [ "$mode" = --qtcar-native ]; then
 fi
 hold=3000
 if [ -n "$probe" ]; then hold=8000; fi
+if [ "${scenario:-}" = explicit-tmp ]; then hold=12000; fi
 ./fake_phone --port "$port" --h264 sample.h264 --fps 30 --aac tone.aac --hold-ms "$hold" \
     >"$logs/phone.log" 2>&1 &
 phone=$!

@@ -275,12 +275,14 @@ int main(void) {
     submit(sender, "cancel 02:00:00:AB:CD:02");
     submit(sender, "rx idle");
     wait_beats(136, RX_IDLE);
+    CHECK(rootd_control_phone_pending());
     CHECK(take_wake(wake) == 2 && rootd_control_device(&command));
     CHECK(!command.forget && !strcmp(command.adapter, ADAPTER) &&
           !strcmp(command.id, PHONE) && !rootd_control_device(&command));
     CHECK(rootd_control_pair(&pairing) && pairing.action == PAIR_SELECT &&
           !strcmp(pairing.adapter, ADAPTER) && !strcmp(pairing.id, OTHER));
     CHECK(!rootd_control_pair(&pairing) && pairing.action == PAIR_NONE);
+    CHECK(!rootd_control_phone_pending());
 
     submit(sender, DISCOVER "\n");
     CHECK(take_wake(wake) == 1 && rootd_control_pair(&pairing));

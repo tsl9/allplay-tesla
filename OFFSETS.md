@@ -1,6 +1,6 @@
 # allplay-tesla 编译期偏移说明（2026.26.200.11）
 
-本文的数值只适用于 AMD 车型、CN 构建版、版本号 2026.26.200.11 的固件。其他固件需要自行寻找并修改。构建方法见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+本文的数值适用于 AMD 车型、CN 构建版、版本号 2026.26.200.11 的固件。CN 版 2026.26.300.12 的布局和 AppBox 偏移与此相同，Build ID 不同，配置在 [cmake/2026.26.300.12](cmake/2026.26.300.12/)，构建时使用 `-DALLPLAY_QTCAR_PROFILE=2026.26.300.12`。其他固件需要自行寻找并修改。构建方法见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 当前完整构建会通过 CMake `target_compile_definitions` 传入 **10 个数字偏移宏**，分为两组：
 7 个 UI 对象布局偏移，3 个 AppBox 注入偏移。它们都不是 C/C++ 源码里的字面量。

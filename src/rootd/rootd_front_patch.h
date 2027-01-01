@@ -7,6 +7,7 @@ typedef struct {
     FrontImage expected;
     uint32_t product, soc;
     uint16_t rom, patch, lmp;
+    const char *failure; // Static diagnostic for FRONT_FW_UNKNOWN, outside patch identity.
 } FrontPatch;
 
 // Read versions only. A mismatch does not imply the chip is unpatched.

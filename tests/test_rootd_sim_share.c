@@ -5,11 +5,13 @@
 #define _GNU_SOURCE
 #include "rootd_sim_share.h"
 #include "rootd_net.h"
+#include "rootd_wifi.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define JOURNAL "sim-share.rules"
@@ -27,6 +29,43 @@ static unsigned queries, writes;
 static int fail_add = -1, fail_del = -1;
 enum { LOOKUP, MASQ, IN, OUT, COUNT };
 static char rules[COUNT][1024];
+
+static int platform;
+static const char usage[] =
+    "usage:\n\t hostapd <cli <cmd>|start|stop|start-tether|stop-tether|is-beaconing|internet <0|1>>\nerror -1\n";
+static const char *help = usage;
+static char calls[64], fail_cmd, timeout_cmd;
+static size_t call_count;
+
+int rootd_wifi_tcu(void) { return platform; }
+
+int tcu_hostapd_exec(const char *const args[], char *output, size_t cap) {
+    assert(platform == 1 && output);
+    char cmd;
+    if (!strcmp(args[0], "help") && !args[1]) cmd = '?';
+    else if (!strcmp(args[0], "start-tether") && !args[1]) cmd = 'S';
+    else if (!strcmp(args[0], "stop-tether") && !args[1]) cmd = 'X';
+    else {
+        assert(!strcmp(args[0], "internet") && args[1] && !args[2]);
+        assert(!strcmp(args[1], "1") || !strcmp(args[1], "0"));
+        cmd = args[1][0];
+    }
+    if (cmd != '?') assert(!access(JOURNAL, F_OK));
+    assert(call_count + 1 < sizeof calls);
+    calls[call_count++] = cmd;
+    calls[call_count] = 0;
+    if (cmd == timeout_cmd) return 124;
+    const char *reply = cmd == '?' ? help : cmd == fail_cmd ? "error -1\n" : "ok\n";
+    assert(strlen(reply) < cap);
+    strcpy(output, reply);
+    return 0;
+}
+
+static void expect_calls(const char *expected) {
+    assert(!strcmp(calls, expected));
+    call_count = 0;
+    calls[0] = 0;
+}
 
 bool cell_up(void) { return cell; }
 bool forwarding(const char *dev) {
@@ -128,9 +167,91 @@ static void check_active(void) {
            strstr(rules[OUT], "-j ACCEPT"));
 }
 
+static void check_tcu_recovery(void) {
+    // A daemon exits after both commands. Its successor starts with sharing off.
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid) {
+        platform = 1;
+        cell = true;
+        assert(rootd_sim_share_sync(true, &ap, 1) == SIM_SHARE_ACTIVE);
+        expect_calls("?S1");
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    pid = fork();
+    assert(pid >= 0);
+    if (!pid) {
+        platform = 1;
+        assert(rootd_sim_share_sync(false, NULL, 2) == SIM_SHARE_OFF);
+        expect_calls("0X");
+        assert(access(JOURNAL, F_OK) && !queries && !writes);
+        _exit(0);
+    }
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
+static void check_tcu(long long t) {
+    unsigned before = writes;
+    platform = -1;
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_ERROR);
+    platform = 1;
+    forward_enabled = false; // The TCU never forwards through the MCU.
+    assert(rootd_sim_share_sync(false, &ap, ++t) == SIM_SHARE_OFF);
+    assert(rootd_sim_share_sync(true, &board, ++t) == SIM_SHARE_ERROR);
+    cell = false;
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_WAIT_CELL);
+    expect_calls("");
+    cell = true;
+    help = "usage: hostapd <start|stop>\nerror -1\n";
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_ERROR);
+    expect_calls("?");
+    assert(access(JOURNAL, F_OK));
+    help = usage;
+    timeout_cmd = 'S';
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_ERROR);
+    expect_calls("?SX");
+    timeout_cmd = 0;
+    fail_cmd = '1';
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_ERROR);
+    expect_calls("?S10X");
+    assert(access(JOURNAL, F_OK));
+    fail_cmd = 0;
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_ACTIVE);
+    assert(rootd_sim_share_sync(true, &ap, t += 30000) == SIM_SHARE_ACTIVE);
+    expect_calls("?S1");
+    Hotspot replacement = ap;
+    ++replacement.index;
+    assert(rootd_sim_share_sync(true, &replacement, ++t) == SIM_SHARE_ACTIVE);
+    expect_calls("0X?S1");
+    cell = false;
+    assert(rootd_sim_share_sync(true, &replacement, ++t) == SIM_SHARE_WAIT_CELL);
+    expect_calls("0X");
+    cell = true;
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_ACTIVE);
+    fail_cmd = '0';
+    assert(rootd_sim_share_sync(true, NULL, ++t) == SIM_SHARE_ERROR);
+    expect_calls("?S10X");
+    assert(!access(JOURNAL, F_OK));
+    fail_cmd = 0;
+    assert(rootd_sim_share_sync(true, NULL, ++t) == SIM_SHARE_WAIT_AP);
+    expect_calls("0");
+    assert(rootd_sim_share_sync(true, &ap, ++t) == SIM_SHARE_ACTIVE);
+    timeout_cmd = 'X';
+    assert(rootd_sim_share_sync(false, &ap, ++t) == SIM_SHARE_ERROR);
+    expect_calls("?S10X");
+    assert(!access(JOURNAL, F_OK));
+    timeout_cmd = 0;
+    assert(rootd_sim_share_sync(false, NULL, ++t) == SIM_SHARE_OFF);
+    expect_calls("X");
+    assert(writes == before && !mask() && access(JOURNAL, F_OK));
+}
+
 int main(void) {
     char dir[] = "/tmp/sim-share-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
+    check_tcu_recovery();
     long long t = 0;
     // A previous daemon left its rule behind. Don't touch a foreign route.
     strcpy(rules[LOOKUP], "unrelated rule\n");
@@ -226,6 +347,7 @@ int main(void) {
     cell = true;
     assert(rootd_sim_share_sync(true, &board, ++t) == SIM_SHARE_ACTIVE);
     assert(rootd_sim_share_sync(false, &board, ++t) == SIM_SHARE_OFF && !mask());
+    check_tcu(t);
     assert(!chdir("/") && !rmdir(dir));
     puts("PASS SIM sharing scope, rollback, replacement, recovery and loss of uplink");
     return 0;

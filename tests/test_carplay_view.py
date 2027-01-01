@@ -135,6 +135,64 @@ def root_click(window, x, y, window_x):
         root_pointer(window, kind, x, y, window_x)
 
 
+def check_overlay_updates(win, left, source, rgb):
+    # A final screenshot cannot detect a video-only frame between two draws.
+    # Observe every write to the redirected window, as QtCar can do.
+    try:
+        damage = c.CDLL("libXdamage.so.1")
+    except OSError:
+        print("SKIP: install libxdamage1 to check intermediate window updates")
+        return
+    base, error, major, minor = (c.c_int() for _ in range(4))
+    assert damage.XDamageQueryExtension(display, c.byref(base), c.byref(error))
+    assert damage.XDamageQueryVersion(display, c.byref(major), c.byref(minor))
+
+    def updates():
+        event = XEvent()
+        count = 0
+        x11.XSync(display, False)
+        while x11.XCheckTypedEvent(display, base.value, c.byref(event)):
+            count += 1
+        return count
+
+    # Switch from letterboxed raw video to a direct split frame, then turn
+    # on the HUD. This keeps the timing source stable during measurement.
+    host_message(win, b"_ALLPLAY_FRAME_V1", (source, 0, 1, 0, 0))
+    wait_for(lambda: rgb(40, 721) == rgb(60, 824) == 0xFFFFFF)
+    root_click(win, 55, 824, left)
+    wait_for(lambda: rgb(1030, 124) == 0xC7C9CD)
+    root_click(win, 1030, 106, left)
+    wait_for(lambda: rgb(1030, 124) == 0x21B667)
+    root_click(win, 86, 106, left)
+    wait_for(lambda: rgb(590, 510) == 0x664422 and rgb(1028, 48) < 0x664422)
+    assert rgb(1028, 160) == 0x664422  # No codec row yet.
+    watch = damage.XDamageCreate(display, win, 0)  # XDamageReportRawRectangles
+    try:
+        updates()  # Discard the initial damage for the existing contents.
+        host_message(win, b"_ALLPLAY_FRAME_V1", (source, 1, 1, 1 << 12, 0))
+        wait_for(lambda: rgb(1028, 160) < 0x664422)
+        assert rgb(40, 721) == rgb(60, 824) == 0xFFFFFF
+        count = updates()
+        assert count == 1, f"video with controls triggered {count} window updates"
+        # The producer can reuse its pixmap before the next frame notification.
+        # A timer must use the clean crop, even at a transparent HUD corner.
+        assert pixel(source, 1028, 160) == 0x664422
+        x11.XCreateGC.restype = c.c_void_p
+        gc = c.c_void_p(x11.XCreateGC(display, source, 0, None))
+        x11.XSetForeground(display, gc, 0xFF0000)
+        x11.XFillRectangle(display, source, gc, 894, 14, 272, 164)
+        x11.XFreeGC(display, gc)
+        x11.XSync(display, False)
+        count = wait_for(updates)
+        assert count == 1, f"idle HUD refresh triggered {count} window updates"
+        assert rgb(894, 14) == 0x664422 and rgb(1028, 160) < 0x664422
+        assert pixel(source, 1028, 160) == 0xFF0000
+    finally:
+        damage.XDamageDestroy(display, watch)
+        x11.XSync(display, False)  # Destroy the watch before the viewer exits.
+    print("OK: single window update for a video frame with controls and for an idle HUD refresh")
+
+
 def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switches):
     # The real viewer reads atomic snapshots and talks to a private socket.
     # A bond is identified by both the controller and the phone.
@@ -272,13 +330,12 @@ def check_paired_devices(win, pixmap, left, offset, daemon, tmp, publish_switche
     click(1030, advanced_title_y())
     click(next_x, devices_y)
     wait_for(lambda: name_pixels() == alice and advanced_track(1) == 0x21B667)
-    # With one paired device the restore controls are still reachable.
-    assert color(1042, advanced_y(1) + 240 + 12) == 0xE5F5EB
-    click(1030, advanced_y(1) + 160)
-    wait_for(lambda: color(1030, advanced_y(1) + 160 + 18) == 0xC7C9CD)
+    # With one paired device both size switches are reachable before scrolling.
+    assert color(1030, advanced_y(1) + 160 + 18) == 0xC7C9CD
+    click(1030, advanced_y(1) + 240)
+    wait_for(lambda: color(1030, advanced_y(1) + 240 + 18) == 0xC7C9CD)
     assert advanced_track(1) == 0x21B667
     assert not select.select([daemon], [], [], 0)[0]
-    click(940, advanced_y(1) + 240)  # Delay label.
     click(1030, advanced_title_y(1))
     click(800, first_y)
     assert daemon.recv(128) == f"connect {adapter} {last}\n".encode()
@@ -1068,6 +1125,7 @@ def check_settings(mode, name, height):
 def check_restore_settings():
     root = x11.XDefaultRootWindow(display)
     restore = x11.XInternAtom(display, b"_ALLPLAY_RESTORE_V1", False)
+    fixed = x11.XInternAtom(display, b"_ALLPLAY_FIXED_SIZE_V1", False)
     geofence = x11.XInternAtom(display, b"_ALLPLAY_GEOFENCE_V1", False)
     layout = x11.XInternAtom(display, b"_ALLPLAY_LAYOUT_V1", False)
     cardinal = 6
@@ -1075,6 +1133,7 @@ def check_restore_settings():
     enabled, disabled = 0xE5F5EB, 0xEDEEF0
     # Centers measured from the bottom of the fully scrolled page.
     switch, minus, plus = (1030, 214), (850, 134), (1030, 134)
+    fixed_switch = (1030, switch[1] + 80)
     geofence_switch = (1030, 54)
 
     def publish(atom, *values):
@@ -1095,10 +1154,10 @@ def check_restore_settings():
             finally:
                 x11.XFree(buf)
 
-    def geofence_preference():
+    def single_preference(atom):
         kind, fmt, n, extra = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong()
         buf = c.c_void_p()
-        assert x11.XGetWindowProperty(display, root, geofence, 0, 1, False, cardinal,
+        assert x11.XGetWindowProperty(display, root, atom, 0, 1, False, cardinal,
                                       c.byref(kind), c.byref(fmt), c.byref(n),
                                       c.byref(extra), c.byref(buf)) == 0
         if not buf:
@@ -1108,6 +1167,9 @@ def check_restore_settings():
             return (c.c_ulong * 1).from_address(buf.value)[0]
         finally:
             x11.XFree(buf)
+
+    def geofence_preference():
+        return single_preference(geofence)
 
     @contextmanager
     def settings(wide=False, check_drag=False):
@@ -1141,7 +1203,7 @@ def check_restore_settings():
 
                 def color(control):
                     cx, cy = x + control[0], height - control[1]
-                    if control == switch or control == geofence_switch:
+                    if control in (fixed_switch, switch, geofence_switch):
                         return pixel(pixmap, cx, cy + 18)
                     return pixel(pixmap, cx + 12, cy + 12)
 
@@ -1155,16 +1217,16 @@ def check_restore_settings():
                 def bottom():
                     wait_for(lambda: pixel(pixmap, x + 1030, y + 250) == off and
                              pixel(pixmap, x + 1030, y + 364) == off)
-                    drag(1030, y + 246, y - 34)  # Begin over Bluetooth.
+                    drag(1030, y + 864, y + 4)
                     wait_for(lambda: color(switch) in (on, off) and color(plus) in (enabled, disabled))
 
                 bottom()
                 if check_drag:
                     # A short scroll returning to the pressed control is not a tap.
-                    for cx, margin in (switch, minus, plus):
+                    for cx, margin in (fixed_switch, switch, minus, plus):
                         start = height - margin
                         drag(cx, start, start + 30, back=True)
-                    drag(switch[0], height - 284, height - 4)
+                    drag(switch[0], height - 864, height - 4)
                     bottom()  # Also proves the Bluetooth switch stayed off.
                     assert preferences() is None
                 yield tap, color
@@ -1178,8 +1240,12 @@ def check_restore_settings():
 
     try:
         x11.XDeleteProperty(display, root, restore)
+        x11.XDeleteProperty(display, root, fixed)
         x11.XDeleteProperty(display, root, geofence)
         with settings(check_drag=True) as (tap, color):
+            assert color(fixed_switch) == off and single_preference(fixed) is None
+            tap(fixed_switch)
+            wait_for(lambda: color(fixed_switch) == on and single_preference(fixed) == 1)
             assert color(switch) == on and preferences() is None
             tap(switch)
             wait_for(lambda: color(switch) == off)
@@ -1199,6 +1265,9 @@ def check_restore_settings():
         publish(geofence, 1)
         # Replacing the viewer while full screen must restore both values.
         with settings(wide=True) as (tap, color):
+            assert color(fixed_switch) == on
+            tap(fixed_switch)
+            wait_for(lambda: color(fixed_switch) == off and single_preference(fixed) == 0)
             assert color(switch) == on and color(minus) == disabled
             assert color(geofence_switch) == on
             tap(geofence_switch)
@@ -1211,8 +1280,10 @@ def check_restore_settings():
             wait_for(lambda: color(switch) == off)
             assert color(minus) == enabled and color(plus) == disabled
             assert preferences() == (0, 10)
+        publish(fixed, 2)
         publish(geofence, 2)
         with settings() as (tap, color):
+            assert color(fixed_switch) == off
             assert color(geofence_switch) == off
             assert color(switch) == off and color(plus) == disabled
             tap(minus)
@@ -1226,10 +1297,11 @@ def check_restore_settings():
                 assert preferences() == (0, 5)
     finally:
         x11.XDeleteProperty(display, root, restore)
+        x11.XDeleteProperty(display, root, fixed)
         x11.XDeleteProperty(display, root, geofence)
         x11.XDeleteProperty(display, root, layout)
         x11.XSync(display, False)
-    print("OK: advanced settings scrolling, automatic restore, 1–10 second delay and viewer restart")
+    print("OK: advanced settings scrolling, fixed size, automatic restore, delay and viewer restart")
 
 
 def check_native_layout():
@@ -1316,6 +1388,23 @@ def check_native_layout():
                 root_click(win, 50, 687, left)
                 assert wait_for(take_request) == 1
                 assert rgb(810, 40) == 0x112233
+                # QtCar can leave the toolbar exposed during a temporary
+                # popup. Accept only expand, even with the wide phone video.
+                keep_wide_video, expand_only = 16, 0x200
+                publish(1180, 940, controls | can_expand | multitouch | keep_wide_video)
+                expect(p, "viewport 1920 1040")
+                for x, y in ((590, 470), (50, 775)):
+                    for phase in (1, 3):
+                        finger(0, expand_only | phase, x, y, 1180, 940)
+                finger(0, expand_only | 1, 50, 687, 1180, 940)
+                finger(0, expand_only | 3, 590, 470, 1180, 940)
+                assert next_event(p, .05) is None and take_request() is None
+                assert rgb(35, 664) == 0xFFFFFF
+                for phase in (1, 3):
+                    finger(0, expand_only | phase, 50, 687, 1180, 940)
+                assert wait_for(take_request) == 1
+                publish(1180, 940, controls | can_expand)
+                expect(p, "viewport 1180 940")
                 root_pointer(win, 4, 590, 470, left)
                 expect(p, "down 590 510")
 
@@ -1423,6 +1512,9 @@ def check_native_layout():
                 check_page(0xFFFFFF, 0xFFFFFF, 0x202124)
                 send_hd(1 << 30, 0x664422)
                 check_page(0x664422, 0, 0xFFFFFF)
+                tag, xid, source = next_event(p).split()
+                assert tag == b"surface" and int(xid) == win
+                check_overlay_updates(win, left, int(source), rgb)
             print("OK: white idle page, settings round trip and normal video contrast")
 
         # A current supervisor delivers all 1020 rows. Distinct first and

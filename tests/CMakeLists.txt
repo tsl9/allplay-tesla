@@ -52,6 +52,14 @@ endif()
 set(ALLPLAY_TEST_QTCAR_GUI "" CACHE FILEPATH "Matching libQtCarGUI for offline OTA binding checks")
 set(ALLPLAY_TEST_QTCAR_VAPI "" CACHE FILEPATH "Matching libQtCarVAPI for offline geofence checks")
 if(TARGET AllPlayView AND ALLPLAY_TEST_QTCAR_GUI)
+    add_executable(test-qtcar-wifi-resume test_qtcar_wifi_resume.cpp
+        "${src}/plugin/qtcar_wifi_resume.cpp" "${src}/common/radio_snapshot.c")
+    target_compile_options(test-qtcar-wifi-resume PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic)
+    target_link_libraries(test-qtcar-wifi-resume PRIVATE ${CMAKE_DL_LIBS})
+    if(ALLPLAY_QTCAR_2026_2_11)
+        target_compile_definitions(test-qtcar-wifi-resume PRIVATE ALLPLAY_QTCAR_2026_2_11)
+    endif()
+    add_test(NAME qtcar-wifi-resume COMMAND test-qtcar-wifi-resume "${ALLPLAY_TEST_QTCAR_GUI}")
     add_executable(test-qtcar-update-checks test_qtcar_update_checks.cpp "${src}/plugin/qtcar_update_checks.cpp")
     target_compile_options(test-qtcar-update-checks PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic)
     target_link_libraries(test-qtcar-update-checks PRIVATE qtcar_build_ids)
@@ -149,8 +157,12 @@ target_link_libraries(test-rootd-adapter PRIVATE rootd-adapter)
 allplay_test(rootd-front-guard test_rootd_front_guard.c)
 target_link_libraries(test-rootd-front-guard PRIVATE rootd-adapter)
 target_link_options(test-rootd-front-guard PRIVATE -Wl,--wrap=execl -Wl,--wrap=open)
+allplay_test(rootd-front-idle test_rootd_front_idle.c)
+target_link_libraries(test-rootd-front-idle PRIVATE rootd-adapter)
 allplay_test(rootd-front-image test_rootd_front_image.c)
 target_link_libraries(test-rootd-front-image PRIVATE rootd-adapter)
+allplay_test(rootd-front-load test_rootd_front_load.c)
+target_link_libraries(test-rootd-front-load PRIVATE rootd-adapter OpenSSL::Crypto Threads::Threads)
 allplay_test(rootd-front-patch test_rootd_front_patch.c "${rootd}/rootd_front_patch.c")
 target_link_libraries(test-rootd-front-patch PRIVATE PkgConfig::DBUS)
 target_link_options(test-rootd-front-patch PRIVATE -Wl,--wrap=access -Wl,--wrap=lstat
@@ -182,6 +194,10 @@ target_link_libraries(test-rootd-sim-share PRIVATE adapter_address)
 allplay_test(rootd-domain test_rootd_domain.c "${rootd}/rootd_domain.c")
 target_compile_definitions(test-rootd-domain PRIVATE ROOTD_DOMAIN_TEST=1)
 target_link_options(test-rootd-domain PRIVATE -Wl,--wrap=mount -Wl,--wrap=umount2)
+allplay_test(rootd-rebootguard test_rootd_rebootguard.c "${rootd}/rootd_rebootguard.c")
+target_compile_definitions(test-rootd-rebootguard PRIVATE ROOTD_REBOOTGUARD_TEST=1)
+target_link_options(test-rootd-rebootguard PRIVATE -Wl,--wrap=mount -Wl,--wrap=umount2
+    -Wl,--wrap=ioctl)
 allplay_test(rootd-restore test_rootd_restore.c "${rootd}/rootd_restore.c")
 target_compile_definitions(test-rootd-restore PRIVATE ALLPLAY_RESTORE_TEST=1)
 target_link_libraries(test-rootd-restore PRIVATE OpenSSL::Crypto)
@@ -234,6 +250,8 @@ endif()
 # Integration helpers need a sample stream, display or a separate test driver.
 add_executable(fake_phone "${tools}/fake_phone.cpp")
 target_link_libraries(fake_phone PRIVATE allplay_core PkgConfig::OPUS)
+# The isolated QEMU/preview harness has no runit or privileged service.
+add_executable(carplay-supervisor "${src}/supervisor/carplay_supervisor.c")
 add_executable(carplay-demo "${lab}/carplay_demo.c")
 target_link_libraries(carplay-demo PRIVATE PkgConfig::CAIRO m)
 add_executable(test-microphone test_microphone.cpp "${receiver}/microphone.cpp"
@@ -249,6 +267,10 @@ add_executable(test-receiver-touch "${platform}/posix/net_loopback.cpp"
 target_compile_definitions(test-receiver-touch PRIVATE ALLPLAY_RECEIVER_TOUCH_TEST)
 target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle_inputs native_video
     PkgConfig::CAIRO PkgConfig::PLAYBACK)
+
+add_test(NAME media-service COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_media_service.py"
+    "$<TARGET_FILE:test-receiver-touch>")
+set_tests_properties(media-service PROPERTIES TIMEOUT 20)
 
 # Legacy test target, kept outside the production output directory.
 add_custom_target(airplay-rx-test

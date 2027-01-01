@@ -22,6 +22,16 @@ FrontStore rootd_front_store_inspect(const char *directory);
 bool rootd_front_store_park(const char *directory);
 bool rootd_front_store_restore(const char *directory);
 
+// Protect the inactive Synergy file across an externally triggered TCU
+// reset. A pre-existing park is not ours and still blocks a new repair.
+typedef struct {
+    bool held;
+    long long present_since;
+} FrontStoreWatch;
+bool rootd_front_store_watch(FrontStoreWatch *watch, const char *directory,
+                             bool present, long long now);
+bool rootd_front_store_release(FrontStoreWatch *watch, const char *directory);
+
 #ifdef __cplusplus
 }
 #endif

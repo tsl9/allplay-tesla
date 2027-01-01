@@ -34,6 +34,10 @@ static struct {
     DevicePath manual, removing, error;
     long long error_until;
     DevicePath target, last_attempt, link, preferred;
+    DevicePath disconnected;
+    FrontBlock block;
+    long long retry_after;
+    bool blocked;
 } state;
 
 static long long now_ms(void) {
@@ -50,6 +54,49 @@ static bool same_adapter(const AllplayAdapter *adapter) {
 
 void rootd_reconnect_ready(bool ready) {
     atomic_store(&enabled, ready);
+}
+
+static void cancel_block(void) {
+    state.disconnected[0] = 0;
+    state.blocked = false;
+}
+
+void rootd_reconnect_cancel_block(void) {
+    pthread_mutex_lock(&lock);
+    cancel_block();
+    pthread_mutex_unlock(&lock);
+}
+
+bool rootd_reconnect_take_block(const AllplayAdapter *adapter, FrontBlock *out) {
+    pthread_mutex_lock(&lock);
+    long long now = now_ms();
+    // The projection may stay active until its Wi-Fi read timeout. Let the
+    // receiver finish first and allow the native log writers to catch up.
+    long long age = now - state.block.mono_ms;
+    bool take = state.blocked && allplay_same_adapter(&state.adapter, adapter) && !state.refused &&
+                !state.manual[0] && !state.removing[0] && !state.link[0] &&
+                age < (state.block.timeout ? 30000 : 60000) && now >= state.retry_after;
+    if (take && !state.block.timeout && age < 1000) {
+        pthread_mutex_unlock(&lock);
+        return false;
+    }
+    if (take) {
+        *out = state.block;
+        strcpy(out->id, state.disconnected + strlen(adapter->path) + 5);
+        if (out->timeout) state.retry_after = now + 60000;
+    }
+    if (state.blocked) cancel_block();
+    pthread_mutex_unlock(&lock);
+    return take;
+}
+
+const char *rootd_reconnect_blocker(void) {
+    pthread_mutex_lock(&lock);
+    const char *reason = state.removing[0] ? "forget-in-progress" :
+                         state.link[0] || state.handoff ? "iap2-handoff" :
+                         state.manual[0] || state.phase == DIAL ? "phone-connecting" : NULL;
+    pthread_mutex_unlock(&lock);
+    return reason;
 }
 
 void rootd_reconnect_hotspot_changed(void) {
@@ -228,6 +275,7 @@ bool rootd_reconnect_manual(const char *id, const AllplayAdapter *adapter) {
     pthread_mutex_lock(&lock);
     bool ok = same_adapter(adapter) && can_dial() && !state.manual[0];
     if (ok) {
+        cancel_block();
         path_for(state.manual, adapter, id);
         state.error[0] = 0;
         // An explicit selection overrides a scheduled automatic attempt.
@@ -252,6 +300,7 @@ bool rootd_reconnect_forget(const char *id, const AllplayAdapter *adapter) {
               (state.link[0] && strcmp(state.link, path)));
     if (ok) {
         strcpy(state.removing, path);
+        cancel_block();
         if (!strcmp(path, state.manual)) state.manual[0] = 0;
         if (!strcmp(path, state.target) || state.phase == LIST) wait_ms(2000);
     }
@@ -336,6 +385,7 @@ void rootd_reconnect_link(const char *device) {
     if (state.manual[0] && strcmp(state.manual, device)) manual_failed();
     wait_ms(0);
     strcpy(state.link, device);
+    cancel_block();
     state.handoff = now_ms() + HANDOFF_MS;
     pthread_mutex_unlock(&lock);
 }
@@ -366,6 +416,7 @@ static void handle_event(DBusMessage *m) {
                 dbus_message_is_error(m, DBUS_ERROR_ACCESS_DENIED)) {
                 fputs(LOG "authorization refused, waiting for a new pairing or switch cycle\n", stderr);
                 manual_failed();
+                cancel_block();
                 state.refused = true;
                 wait_ms(0);
             } else failed();
@@ -377,7 +428,27 @@ static void handle_event(DBusMessage *m) {
     const char *path, *iface;
     DBusMessageIter args, data;
     if (!dbus_message_iter_init(m, &args)) return;
-    if (dbus_message_is_signal(m, OBJECTS, "InterfacesRemoved") &&
+    if (dbus_message_is_signal(m, DEVICE, "Disconnected") &&
+        dbus_message_has_signature(m, "ss")) {
+        path = dbus_message_get_path(m);
+        if (state.adapter.role != ADAPTER_FRONT || allplay_native_pairing(&state.adapter) ||
+            !device_on_adapter(&state.adapter, path)) return;
+        const char *reason;
+        dbus_message_iter_get_basic(&args, &reason);
+        cancel_block();
+        bool timeout = !strcmp(reason, "org.bluez.Reason.Timeout");
+        // The phone can close its ACL in response to a local goIdle. BlueZ
+        // then says Remote. Neither Remote nor Local proves who initiated it.
+        if (!timeout && strcmp(reason, "org.bluez.Reason.Local") &&
+            strcmp(reason, "org.bluez.Reason.Remote")) return;
+        struct timespec ts;
+        if (!state.refused && !state.manual[0] && !state.removing[0] &&
+            !clock_gettime(CLOCK_REALTIME, &ts)) {
+            strcpy(state.disconnected, path);
+            state.block = (FrontBlock){.timeout = timeout, .mono_ms = now_ms(),
+                .wall_ms = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000};
+        }
+    } else if (dbus_message_is_signal(m, OBJECTS, "InterfacesRemoved") &&
         dbus_message_has_signature(m, "oas")) {
         dbus_message_iter_get_basic(&args, &path);
         if (!device_on_adapter(&state.adapter, path)) return;
@@ -385,7 +456,10 @@ static void handle_event(DBusMessage *m) {
         dbus_message_iter_recurse(&args, &data);
         while (dbus_message_iter_get_arg_type(&data) == DBUS_TYPE_STRING) {
             dbus_message_iter_get_basic(&data, &iface);
-            if (!strcmp(iface, DEVICE)) invalidate(path);
+            if (!strcmp(iface, DEVICE)) {
+                if (!strcmp(path, state.disconnected)) cancel_block();
+                invalidate(path);
+            }
             dbus_message_iter_next(&data);
         }
     } else if (dbus_message_is_signal(m, DBUS_INTERFACE_PROPERTIES, "PropertiesChanged") &&
@@ -397,13 +471,22 @@ static void handle_event(DBusMessage *m) {
         dbus_message_iter_next(&args);
         dbus_message_iter_recurse(&args, &data);
         struct Properties p = properties(data);
+        if (!strcmp(path, state.disconnected)) {
+            if (p.paired != -1 || p.bonded != -1 || p.connected == 1 || p.blocked == 0) {
+                cancel_block();
+            } else if (p.blocked == 1 && now_ms() - state.block.mono_ms <= 2000) {
+                state.blocked = true;
+                fputs(state.block.timeout ? LOG "front phone blocked after link timeout\n" :
+                                           LOG "front phone blocked, checking native origin\n", stderr);
+            }
+        }
         if (p.blocked == 1 || p.paired == 0 || p.bonded == 0) {
             invalidate(path);
             return;
         }
         if (p.paired == 1) state.refused = false;
         if (state.phase == WAIT && idle() &&
-            (p.paired == 1 || p.connected == 1 || p.iap || p.bonded == 1)) {
+            (p.paired == 1 || p.connected == 1 || p.iap || p.bonded == 1 || p.blocked == 0)) {
             state.failures = 0;
             state.last_attempt[0] = 0;
             wait_ms(2000);

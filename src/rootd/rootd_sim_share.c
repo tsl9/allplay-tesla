@@ -1,9 +1,10 @@
-// IPv4 forwarding for the current AP. Leave ConnMan's default route, the
-// cellular table, global forwarding and the vehicle's existing rules alone.
+// The TCU routes its own clients. Only local APs need host IPv4 forwarding.
+// Leave ConnMan's routes, global forwarding and existing rules alone.
 #define _GNU_SOURCE
 #include "rootd_sim_share.h"
 #include "rootd_ap_config.h"
 #include "rootd_net.h"
+#include "rootd_wifi.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -58,13 +59,14 @@ static bool forwarding(const char *name) {
 
 // Open outbound forwarding last, and withdraw it first.
 enum { ROUTE, NAT, REPLY, OUTBOUND, PARTS };
+enum { TETHER = 1u << PARTS, INTERNET = 1u << (PARTS + 1), TCU_MASK = TETHER | INTERNET };
 typedef struct {
     Hotspot ap;
     unsigned owned;
 } Policy;
 static Policy active;
 static long long recheck;
-static bool initialized;
+static bool initialized, tcu_active;
 
 static bool valid_ap(const Hotspot *ap) {
     if (!hotspot_valid(ap) || !strcmp(ap->ifname, CELL)) return false;
@@ -86,7 +88,8 @@ static bool save(const Policy *p) {
     int fd = mkostemp(tmp, O_CLOEXEC);
     if (fd < 0) return false;
     const Hotspot *ap = &p->ap;
-    bool ok = dprintf(fd, "v1 %u %s %s %u %u\n", ap->index, ap->ifname, ap->ip,
+    bool ok = dprintf(fd, "v%d %u %s %s %u %u\n", (p->owned & TCU_MASK) ? 2 : 1,
+                      ap->index, ap->ifname, ap->ip,
                       ap->prefix, p->owned) > 0;
     if (close(fd) || !ok || rename(tmp, JOURNAL)) {
         unlink(tmp);
@@ -98,15 +101,17 @@ static bool save(const Policy *p) {
 static bool recover(void) {
     int fd = open(JOURNAL, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return errno == ENOENT;
-    char line[96] = {0}, extra;
+    char line[96] = {0}, version, extra;
     struct stat st;
     Policy p = {0};
     bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
               (st.st_mode & 07777) == 0600 && st.st_nlink == 1 && st.st_size > 0 &&
               st.st_size < (off_t)sizeof line && read(fd, line, sizeof line) == st.st_size &&
-              sscanf(line, "v1 %10u %15s %15s %2u %2u %c", &p.ap.index, p.ap.ifname,
-                     p.ap.ip, &p.ap.prefix, &p.owned, &extra) == 5 &&
-              p.owned && p.owned < (1u << PARTS) && valid_ap(&p.ap);
+              sscanf(line, "v%c %10u %15s %15s %2u %2u %c", &version, &p.ap.index, p.ap.ifname,
+                     p.ap.ip, &p.ap.prefix, &p.owned, &extra) == 6 &&
+              p.owned && valid_ap(&p.ap) &&
+              ((version == '1' && p.owned < (1u << PARTS)) ||
+               (version == '2' && !(p.owned & ~TCU_MASK) && strcmp(p.ap.ifname, ROOTD_AP_NAME)));
     close(fd);
     if (ok) active = p;
     return ok;
@@ -159,9 +164,29 @@ static int rule(const Policy *p, unsigned part, const char *op) {
     }
 }
 
+// tcuctl can exit successfully even when the controller returns "error -1".
+static bool tcu_set(unsigned part, bool enable) {
+    const char *tether[] = {enable ? "start-tether" : "stop-tether", NULL};
+    const char *internet[] = {"internet", enable ? "1" : "0", NULL};
+    char reply[128];
+    return !tcu_hostapd_exec(part == TETHER ? tether : internet, reply, sizeof reply) &&
+           (!strcmp(reply, "ok\n") || !strcmp(reply, "ok\r\n") || !strcmp(reply, "ok"));
+}
+
 static bool withdraw(void) {
     recheck = 0;
+    tcu_active = false;
     if (!active.ap.index) return true;
+    if (active.owned & TCU_MASK) {
+        if (rootd_wifi_tcu() != 1) return false;
+        // Always attempt to stop data even if clearing the indication failed.
+        if ((active.owned & INTERNET) && tcu_set(INTERNET, false)) active.owned &= ~INTERNET;
+        if ((active.owned & TETHER) && tcu_set(TETHER, false)) active.owned &= ~TETHER;
+        if (active.owned) {
+            save(&active);
+            return false;
+        }
+    }
     for (int i = PARTS - 1; i >= 0; --i) {
         if (!(active.owned & (1u << i))) continue;
         if (!rule(&active, i, "-D") || rule(&active, i, "-C") == 1)
@@ -170,6 +195,25 @@ static bool withdraw(void) {
     if (active.owned || (unlink(JOURNAL) && errno != ENOENT)) return false;
     active = (Policy){0};
     return true;
+}
+
+// VLAN 22's DHCP gateway is the modem (.1), not the CarPlay endpoint (.2).
+// The controller has no readback for tethering. Program once per live AP,
+// and record each attempted step before sending it in case the reply is lost.
+static bool install_tcu(const Hotspot *ap) {
+    char usage[512];
+    if (tcu_hostapd_exec((const char *[]){"help", NULL}, usage, sizeof usage) ||
+        !strstr(usage, "start-tether") || !strstr(usage, "stop-tether") ||
+        !strstr(usage, "internet <0|1>")) return false;
+    Policy next = {.ap = *ap, .owned = TETHER};
+    if (!save(&next)) return false;
+    active = next;
+    if (!tcu_set(TETHER, true)) return false;
+    next.owned |= INTERNET;
+    if (!save(&next)) return false;
+    active = next;
+    tcu_active = tcu_set(INTERNET, true);
+    return tcu_active;
 }
 
 // The onboard station may be the default uplink. Ask the kernel to resolve
@@ -224,7 +268,6 @@ static SimShareState readiness(const Hotspot *ap) {
     const char *rest = routes + sizeof expected - 1;
     if ((*rest != ' ' && *rest != '\n') || strstr(rest, "linkdown") ||
         strchr(rest, '\n') != rest + strlen(rest) - 1) return SIM_SHARE_WAIT_CELL;
-    if (!forwarding(ap->ifname) || !forwarding(CELL)) return SIM_SHARE_ERROR;
     return SIM_SHARE_ACTIVE;
 }
 
@@ -235,7 +278,22 @@ SimShareState rootd_sim_share_sync(bool requested, const Hotspot *ap, long long 
     }
     SimShareState state = requested ? readiness(ap) : SIM_SHARE_OFF;
     if (state != SIM_SHARE_ACTIVE) return withdraw() ? state : SIM_SHARE_ERROR;
+    // rootd_wifi_probe already verified the TCU AP's VLAN and parent device.
+    int tcu = rootd_wifi_tcu();
+    if (tcu < 0 || (tcu && !strcmp(ap->ifname, ROOTD_AP_NAME)) ||
+        (!tcu && (!forwarding(ap->ifname) || !forwarding(CELL)))) {
+        withdraw();
+        return SIM_SHARE_ERROR;
+    }
     if (!hotspot_equal(ap, &active.ap) && !withdraw()) return SIM_SHARE_ERROR;
+    if (tcu) {
+        if (tcu_active) return SIM_SHARE_ACTIVE;
+        if (active.ap.index && !withdraw()) return SIM_SHARE_ERROR;
+        if (install_tcu(ap)) return SIM_SHARE_ACTIVE;
+        withdraw();
+        return SIM_SHARE_ERROR;
+    }
+    if ((active.owned & TCU_MASK) && !withdraw()) return SIM_SHARE_ERROR;
     if (now_ms < recheck) return SIM_SHARE_ACTIVE;
     if (!install(ap)) {
         withdraw();

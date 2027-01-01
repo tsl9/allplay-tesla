@@ -9,7 +9,7 @@ enum {
 };
 
 // The launcher appends stderr to the runtime log. Truncate in place so
-// existing writers keep using the same file, including supervisor children.
+// existing writers keep using the same file, including both media workers.
 static inline void carplay_limit_log(off_t limit) {
     struct stat st;
     if (fstat(STDERR_FILENO, &st) == 0 && S_ISREG(st.st_mode) &&

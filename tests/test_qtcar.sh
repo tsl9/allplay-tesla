@@ -39,7 +39,7 @@ c++ -std=c++14 -fPIC -rdynamic -Wall -Wextra -isystem /headers -isystem /headers
     -isystem /headers/QtGui -I/src/src/plugin -I/src/src/common \
     /src/tests/test_qtcar.cpp /src/src/plugin/qtcar_values.cpp /src/src/plugin/qtcar_layers.cpp empty.o -o host \
     -Wl,--allow-shlib-undefined,--no-as-needed -L/firmware/usr/lib -L"$ui/lib" \
-    -l:libjemalloc.so.2 -l:libQtCarGUI.so.1 -l:libQtCarUIFramework.so.1 \
+    -l:libjemalloc.so.2 -l:libQtCarGUI.so.1 -l:libQtCarAlerts.so.1 -l:libQtCarUIFramework.so.1 \
     -l:libVehicleIndicatorsDataListener.so.1 -l:libQtCarUtils.so.1 -l:libQtGui.so.4 -l:libQtCore.so.4 -lX11
 
 # Use the project's CPU renderer only for the virtual center display.
@@ -64,15 +64,30 @@ if [ "$1" != 0 ]; then
     grep -Fq "bound AllPlayView xid=$1" "$log"
     grep -Fq "AllPlay: layout controller ready, window signals=1" "$log"
     grep -Fq '[AllPlayRequest] source=poll count=2' "$log"
-    awk '/\[AllPlayRequest\] command=expand / { order = order "E" }
+    expected=ES
+    if [ "$scenario" = explicit-tmp ]; then expected=ESEEE; fi
+    awk -v expected="$expected" '/\[AllPlayRequest\] command=expand / { order = order "E" }
          /\[AllPlayRequest\] command=shrink / { order = order "S" }
-         END { exit (order != "ES") }' "$log"
+         END { exit (order != expected) }' "$log"
     grep -Fq "AllPlay: blind spot visibility signal=1" "$log"
     grep -F "PASS native layers: cluster < AllPlay 1920x1040 < climate and driver menu < camera" "$log"
     grep -Fq "AllPlay: park assist signal=1" "$log"
-    grep -Fq "AllPlay: driver alert signals=8" "$log"
+    grep -Fq "AllPlay: driver alert signals=9" "$log"
+    grep -Fq "AllPlay: FCW signals visual=1 added=1 cleared=1" "$log"
+    grep -F "PASS native forward collision notification shown and cleared" "$log"
+    chime_checks=2
+    if [ "$scenario" = explicit-tmp ]; then chime_checks=3; fi
+    [ "$(grep -Fc 'PASS native FCW chime requests' "$log")" -eq "$chime_checks" ]
     grep -Fq "AllPlay: native touch slots=2" "$log"
     case "$scenario" in
+        explicit-tmp)
+            grep -F 'PASS fixed size during FCW and wheel warnings, adaptive sizing restored' "$log"
+            grep -F 'PASS visual FCW without cluster text and short repeat after manual expand' "$log"
+            grep -F 'PASS APP_w260 alone, delayed restore and unchanged chime requests' "$log"
+            grep -F 'PASS FCW shrink and delayed restore without stopping chime' "$log"
+            grep -F 'PASS manual expand held during wheel warning' "$log"
+            grep -F 'PASS short FCW between layout refreshes' "$log"
+            grep -F 'PASS wheel warning restore after foreground loss' "$log" ;;
         registered)
             grep -F 'PASS launcher restored, stable entry and view' "$log"
             [ "$(grep -Fc 'set app available app= AllPlay' "$log")" -eq 2 ]

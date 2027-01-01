@@ -21,6 +21,7 @@ public:
 };
 class ShiftStateDataValueDataHolder;
 class AutopilotHandsOnStateDataValueDataHolder;
+class CollisionWarningDataValueDataHolder;
 class ADDWSystemStatusDataValueDataHolder;
 class DDAWSystemStatusDataValueDataHolder;
 #ifdef ALLPLAY_QTCAR_NATIVE
@@ -95,6 +96,8 @@ QVariant readQtCarValue(const char *name, const char **issue) {
         return read<MessageDisplayStateDataValueDataHolder>(value);
     if (value->inherits("AutopilotHandsOnStateDataValue"))
         return read<AutopilotHandsOnStateDataValueDataHolder>(value);
+    if (value->inherits("CollisionWarningDataValue"))
+        return read<CollisionWarningDataValueDataHolder>(value);
 #ifndef ALLPLAY_QTCAR_2026_2_11
     if (value->inherits("ADDWSystemStatusDataValue"))
         return read<ADDWSystemStatusDataValueDataHolder>(value);

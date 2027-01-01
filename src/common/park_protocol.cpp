@@ -823,7 +823,7 @@ bool ParkProtocol::command(const std::string& streamId, const NodePtr& root)
     if (proxyParams) logParameters(root, stream, loggedProxyParameters_);
 
     // Never throttle the command itself. Bound bursts of polling or malformed
-    // messages independently of the supervisor's overall log size limit.
+    // messages independently of the media log size limit.
     auto finish = [&](bool consumed, const char* reason, const NodePtr& inner = {}) {
         if (loggedCommands_ < 32) {
             const bool pass = !consumed && (type == "iAPSendMessage" || type == "forceKeyFrame");

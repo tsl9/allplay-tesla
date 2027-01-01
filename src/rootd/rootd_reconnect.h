@@ -12,6 +12,17 @@ extern "C" {
 
 // Main thread: true only while the actual radio, AP and receiver identity are ready.
 void rootd_reconnect_ready(bool ready);
+// A live dial or Wi-Fi handoff can outlast BlueZ's Connected flag.
+const char *rootd_reconnect_blocker(void);
+// A disconnect followed by a block is evidence, not permission to reconnect.
+// Main thread must classify the native action and recheck the live bond.
+typedef struct {
+    char id[DEVICE_ID_SIZE];
+    long long wall_ms, mono_ms;
+    bool timeout;
+} FrontBlock;
+bool rootd_reconnect_take_block(const AllplayAdapter *adapter, FrontBlock *out);
+void rootd_reconnect_cancel_block(void);
 // Main thread. Call after disabling reconnect and clearing the old iAP2
 // configuration, before publishing settings for the replacement hotspot.
 void rootd_reconnect_hotspot_changed(void);

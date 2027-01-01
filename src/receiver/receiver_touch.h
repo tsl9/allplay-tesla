@@ -40,7 +40,7 @@ public:
         image = {};
     }
     void input(Receiver& rx, std::string_view action, int x, int y) {
-        // The supervisor sends an unnumbered cancel when replacing a view.
+        // An unnumbered cancel releases both contacts.
         if (action == "cancel") { release(rx); return; }
         const bool second = !action.empty() && action.back() == '2';
         if (second) action.remove_suffix(1);
